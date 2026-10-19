@@ -1317,7 +1317,13 @@ function render(d){
       const body=`<div class="top">${svg(s.icon)}<span class="lamp"></span></div>
         <div><div class="name">${esc(s.name)}</div><div class="blurb">${esc(s.blurb)}</div></div>
         <div class="foot"><span>:${s.port}</span>${tag}</div>`;
-      h+=(s.url&&s.linkable)?`<a class="tile ${cls}" href="${esc(s.url)}">${body}</a>`
+    // Framed apps are reached through this origin, so an installed board keeps
+    // its fullscreen instead of handing the phone to a Custom Tab. Same rule
+    // the simple screen already applies; the list comes from the server so the
+    // two surfaces cannot disagree about what is framed.
+    const FRAMED=__FRAMED__;
+    const framed=s=>(FRAMED.includes(s.id)?'/app/'+s.id:s.url);
+      h+=(s.url&&s.linkable)?`<a class="tile ${cls}" href="${esc(framed(s))}">${body}</a>`
               :`<div class="tile ${cls}">${body}</div>`;
     }
     h+='</div>';
@@ -2499,6 +2505,11 @@ CASHFLOW_MISSING = """<!doctype html>
 SHELLED_APPS = {
     "chat": "Fleet", "messages": "Messages", "cockpit": "Cockpit",
     "graph": "Graph", "terminal": "Terminal", "pm": "Board",
+    # The surface atlas is a long scrolling document on a different port, which
+    # is the exact combination that drops an installed phone app into a Custom
+    # Tab. Framed like the rest, it keeps the standalone shell and inherits the
+    # one bar that can get you back out.
+    "atlas": "Surface Atlas",
 }
 
 # Permissions a framed document does NOT inherit from its parent and has to be
@@ -5206,6 +5217,10 @@ class Handler(BaseHTTPRequestHandler):
                 .replace("__NETMAP__", esc_html(NETMAP_URL))
                 .replace("__CASHFLOW_LABEL__", esc_html(CASHFLOW_LABEL))
                 .replace("__GLYPHS__", glyphs)
+                # The framed set, handed down rather than duplicated in the
+                # page, so the board and the simple screen cannot drift apart
+                # about which surfaces this origin wraps.
+                .replace("__FRAMED__", json.dumps(sorted(SHELLED_APPS)))
                 .replace("window.__DATA__", f"JSON.parse({json.dumps(data)})"))
         return self._send(200, page, "text/html; charset=utf-8")
 
