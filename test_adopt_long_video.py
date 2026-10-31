@@ -26,7 +26,10 @@ class LongVideoTests(unittest.TestCase):
         identifier = str(time.time_ns())
         with self.store.db() as db:
             db.execute('INSERT INTO inspections VALUES(?,?,?)', (identifier, time.time(), json.dumps(source)))
-        return self.store.enqueue(identifier, True)['id']
+        job_id = self.store.enqueue(identifier, True)['id']
+        with self.store.db() as db:
+            db.execute("UPDATE jobs SET stage='download' WHERE id=?", (job_id,))
+        return job_id
 
     def save_segments(self, job_id, segments):
         row = self.store._row(job_id)

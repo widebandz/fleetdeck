@@ -174,7 +174,7 @@ def download_stream(request_path):
 
     payload = json.loads(Path(request_path).read_text())
     target = payload['target']
-    if not isinstance(target, str) or not re.fullmatch(r'acquired-\d+\.(?:mp4|m4a|webm|mov)', target):
+    if not isinstance(target, str) or not re.fullmatch(r'acquired-(?:\d+|audio)\.(?:mp4|m4a|webm|mov)', target):
         raise VideoError('Invalid local stream target.')
     info = payload['format']
     if not isinstance(info, dict) or info.get('has_drm') or info.get('is_live'):

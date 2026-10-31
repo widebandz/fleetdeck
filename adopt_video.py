@@ -33,6 +33,7 @@ import uuid
 import zipfile
 
 from adopt_references import repository_references
+from adopt_captions import MAX_CAPTION_BYTES, caption_tracks, parse_captions, caption_coverage
 
 MAX_VIDEO = 500 * 1024**2
 MAX_JOB = 2 * 1024**3
@@ -41,7 +42,7 @@ SHORT_SECONDS = 20 * 60
 SHORT_ACTIVE_SECONDS = 45 * 60
 LONG_ACTIVE_SECONDS = 2 * 60 * 60
 MIN_YTDLP = (2026, 8, 19)  # Upstream removed the broken android_vr client.
-STAGES = ('download', 'audio', 'transcribe', 'plan', 'package')
+STAGES = ('captions', 'audio-source', 'audio', 'transcribe', 'plan', 'package')
 FIRST_CHUNK_SECONDS = 30
 CHUNK_SECONDS = 120
 CHUNK_OVERLAP_SECONDS = 2
@@ -356,7 +357,8 @@ class VideoStore:
         return {'tools': tools, 'extractor': self.extractor_status(), 'whisper_model_present': self.whisper_model.is_file(),
                 'capabilities': {'organize': True, 'skill_repo': True,
                                  'public_video_pages': True, 'segmented_streams': True,
-                                 'long_video': True, 'repository_references': True},
+                                 'long_video': True, 'repository_references': True,
+                                 'transcript_first': True, 'captions': True, 'audio_first': True},
                 'language': 'English', 'reasoning_model': MODEL,
                 'model_service': 'Checked when planning starts',
                 'free_bytes': shutil.disk_usage(self.root).free,
@@ -422,9 +424,13 @@ class VideoStore:
         source = row['source']
         result = {key: row[key] for key in ('id', 'state', 'stage', 'created', 'updated', 'message', 'attempt')}
         result.update(title=source['title'], source_url=source['public_url'],
-                      stages=list(STAGES), files={name: '/api/video/jobs/' + row['id'] + '/files/' + name
+                      stages=(['download', 'audio', 'transcribe', 'plan', 'package'] if row['stage'] == 'download' else
+                              [*STAGES[:4], 'video', *STAGES[4:]] if row['stage'] == 'video' else list(STAGES)),
+                      files={name: '/api/video/jobs/' + row['id'] + '/files/' + name
                       for name in row['outputs'] if not name.startswith('_')})
         result['work_artifact'] = row['outputs'].get('_work', {}).get('id')
+        result['caption_attempt'] = row['outputs'].get('_caption_attempt')
+        result['audio_acquisition'] = row['outputs'].get('_audio_acquisition')
         result['transcript'] = row['outputs'].get('_transcript') or {
             'status': 'ready' if 'segments' in row['outputs'] else 'pending',
             'processed_seconds': source.get('duration') if 'segments' in row['outputs'] else 0,
@@ -579,11 +585,16 @@ class VideoStore:
                       and ((str(f.get('vcodec', '')).startswith('avc')) if provider == 'youtube' else f.get('vcodec') != 'none')
                       and (bounded_dimensions(f.get('width'), f.get('height'))
                            or (provider == 'webpage' and not f.get('width') and not f.get('height')))]
-            if not videos:
-                raise VideoError('No supported HTTPS video within the 720p pilot limit is available. Portrait video up to 720×1280 is supported.')
             videos.sort(key=lambda f: (f.get('acodec') != 'none', f.get('protocol', 'https') == 'https',
                                        f.get('height') or 0, f.get('tbr') or 0), reverse=True)
-            chosen, estimate = choose_media(videos, formats, provider, duration)
+            audio_formats = [f for f in formats if f.get('vcodec') == 'none' and f.get('acodec') != 'none']
+            try:
+                chosen, estimate = choose_media(videos, formats, provider, duration)
+            except VideoError:
+                # Transcripts need neither a video format nor a video-size budget.
+                if not audio_formats and not caption_tracks(metadata):
+                    raise VideoError('No supported HTTPS video, audio or captions is available.')
+                chosen, estimate = audio_formats[:1], None
             for f in chosen:
                 host = urllib.parse.urlsplit(f['url']).hostname or ''
                 if provider in MEDIA_HOSTS and not any(host == suffix or host.endswith('.' + suffix) for suffix in MEDIA_HOSTS[provider]):
@@ -642,12 +653,22 @@ class VideoStore:
             now = time.time()
             outputs = self.reference_outputs({}, self.directory(job_id), source, [])
             db.execute('INSERT OR IGNORE INTO jobs(id,identity,created,updated,state,stage,source,outputs) VALUES(?,?,?,?,?,?,?,?)',
-                       (job_id, identity, now, now, 'queued', 'download', inspected['payload'], json.dumps(outputs)))
+                       (job_id, identity, now, now, 'queued', 'captions', inspected['payload'], json.dumps(outputs)))
             row = db.execute('SELECT id FROM jobs WHERE identity=?', (identity,)).fetchone()
         return self.get(row['id'])
 
     def action(self, job_id, action):
         row = self._row(job_id)
+        if action == 'fetch-video':
+            if row['state'] != 'transcript_ready' or not self.valid(row, 'segments') or row['outputs'].get('_transcript', {}).get('status') == 'partial':
+                raise VideoError('Finish the transcript before requesting optional full video.')
+            with self.db() as db:
+                cursor = db.execute("UPDATE jobs SET state='queued',stage='video',cancel=0,attempt=0,active_seconds=0,next_run=0,updated=?,message=? WHERE id=? AND state=? AND updated=?",
+                    (time.time(), 'Fetching optional full video. Your completed transcript is preserved.', job_id, row['state'], row['updated']))
+                if cursor.rowcount != 1:
+                    raise VideoError('The job changed. Refresh and try again.')
+                db.execute('INSERT INTO events VALUES(?,?,?,?)', (job_id, time.time(), 'video', 'operator:fetch-video'))
+            return self.get(job_id)
         if action in ('organize', 'build-repo'):
             if row['state'] in ('working', 'queued', 'retry_scheduled', 'cancelled'):
                 raise VideoError('Wait for the current stage to finish before starting this step.')
@@ -673,8 +694,9 @@ class VideoStore:
                 db.execute('UPDATE jobs SET cancel=1,state=?,updated=?,message=? WHERE id=?',
                            ('working' if row['state'] == 'working' else 'cancelled', time.time(), 'Cancellation requested.', job_id))
             elif action == 'retry' and row['state'] in ('needs_attention', 'retry_scheduled'):
-                db.execute('UPDATE jobs SET state=?,cancel=0,attempt=0,active_seconds=0,next_run=0,message=? WHERE id=?',
-                           ('queued', 'Retry requested; completed evidence will be reused.', job_id))
+                stage = 'captions' if row['stage'] == 'download' else row['stage']
+                db.execute('UPDATE jobs SET state=?,stage=?,cancel=0,attempt=0,active_seconds=0,next_run=0,message=? WHERE id=?',
+                           ('queued', stage, 'Retry requested; completed evidence will be reused.', job_id))
             elif action == 'accept' and row['state'] == 'needs_review':
                 db.execute('UPDATE jobs SET state=?,message=?,updated=? WHERE id=?',
                            ('accepted', 'Accepted by the operator. No install or deployment was performed.', time.time(), job_id))
@@ -762,11 +784,14 @@ class VideoStore:
             self.check_limits()
             if shutil.disk_usage(self.root).free < 5 * 1024**3:
                 raise VideoError('Less than 5 GiB free disk space; free space and Retry.')
-            outputs = getattr(self, '_' + row['stage'])(row)
+            outputs = getattr(self, '_' + row['stage'].replace('-', '_'))(row)
             self.check_limits()
-            next_stage = {'download': 'audio', 'audio': 'transcribe', 'transcribe': 'plan',
+            next_stage = {'captions': 'audio-source', 'audio-source': 'audio', 'video': 'plan',
+                          'download': 'audio', 'audio': 'transcribe', 'transcribe': 'plan',
                           'plan': 'package', 'frames': 'extract', 'extract': 'plan', 'package': None}[row['stage']]
-            state = ('transcript_ready' if row['stage'] == 'transcribe' else 'plan_review' if row['stage'] == 'plan'
+            if row['stage'] == 'captions' and outputs.get('_transcript', {}).get('status') == 'ready':
+                next_stage = 'plan'
+            state = ('transcript_ready' if row['stage'] in ('transcribe', 'video') or (row['stage'] == 'captions' and next_stage == 'plan') else 'plan_review' if row['stage'] == 'plan'
                      else 'queued' if next_stage else 'needs_review')
             stage = next_stage or 'package'
             with self.db() as db:
@@ -808,6 +833,164 @@ class VideoStore:
         path = self.directory(row['id']) / item['path'] if item else None
         return bool(path and not path.is_symlink() and path.is_file()
                     and path.stat().st_size == item['bytes'] and sha(path) == item['sha256'])
+
+    def save_transcript(self, row, outputs, segments, provenance, prefix='transcript'):
+        directory = self.directory(row['id'])
+        revision = secrets.token_hex(6)
+        segment_path = directory / (prefix + '-' + revision + '.json')
+        text_path = directory / (prefix + '-' + revision + '.txt')
+        atomic_json(segment_path, segments)
+        atomic_text(text_path, '\n'.join(s['text'] for s in segments) + '\n')
+        self.record(outputs, 'segments', segment_path)
+        self.record(outputs, 'transcript', text_path, 'text/plain; charset=utf-8')
+        outputs['_transcript'] = provenance
+        self.reference_outputs(outputs, directory, row['source'], segments)
+        with self.db() as db:
+            db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?', (json.dumps(outputs), time.time(), row['id']))
+        return outputs
+
+    def _captions(self, row):
+        outputs = dict(row['outputs'])
+        if self.valid(row, 'segments') and outputs.get('_transcript', {}).get('status') == 'ready':
+            return outputs
+        self.progress('Checking accessible captions before acquiring audio.')
+        attempts = []
+        source = row['source']
+        for track in caption_tracks(source.get('metadata', {})):
+            self.check_limits()
+            connection = None
+            try:
+                hosts = {'youtube': ('youtube.com', 'googlevideo.com'),
+                         'instagram': ('instagram.com', *MEDIA_HOSTS['instagram'])}.get(source['provider'])
+                connection, response = public_request(track['url'], self.media_headers(track), allowed_hosts=hosts)
+                payload = response.read(MAX_CAPTION_BYTES + 1)
+                declared = response.getheader('Content-Length')
+                if declared and int(declared) != len(payload):
+                    raise ValueError('Caption response was truncated or exceeded its limit.')
+                segments = parse_captions(payload, track['ext'], rolling=track['kind'] == 'auto')
+                provenance = {**caption_coverage(segments, source.get('duration')),
+                    'origin': 'source_captions', 'caption_kind': track['kind'], 'language': track['language'],
+                    'source_url': source['public_url'], 'caption_source': track['url'].split('?')[0],
+                    'translated': bool(urllib.parse.parse_qs(urllib.parse.urlsplit(track['url']).query).get('tlang')),
+                    'retrieved_at': time.time()}
+                path = self.directory(row['id']) / ('captions-' + secrets.token_hex(6) + '.' + track['ext'])
+                path.write_bytes(payload)
+                path.chmod(0o600)
+                self.record(outputs, '_captions', path, 'application/octet-stream')
+                outputs['_caption_attempt'] = {'status': provenance['status'], 'attempts': attempts}
+                # Save uncertain coverage too, with an explicit partial label and gated planning.
+                if provenance['status'] == 'ready' or not self.valid(row, 'segments'):
+                    self.save_transcript(row, outputs, segments, provenance, 'captions-transcript')
+                if provenance['status'] == 'ready':
+                    return outputs
+                attempts.append({'language': track['language'], 'kind': track['kind'], 'error': provenance['coverage_note']})
+            except (VideoError, ValueError, TypeError, UnicodeError, OSError, http.client.HTTPException) as error:
+                attempts.append({'language': track['language'], 'kind': track['kind'],
+                                 'error': str(error) if isinstance(error, (VideoError, ValueError)) else 'Caption retrieval could not finish.'})
+            finally:
+                if connection:
+                    connection.close()
+        outputs['_caption_attempt'] = {'status': 'fallback', 'attempts': attempts,
+            'message': 'No complete accessible captions. Acquiring audio for local transcription.'}
+        self.progress(outputs['_caption_attempt']['message'])
+        return outputs
+
+    def _audio_source(self, row):
+        """Prefer an existing audio checkpoint, then audio-only, then a muxed source."""
+        outputs = dict(row['outputs'])
+        if self.valid(row, 'audio') and (self.directory(row['id']) / 'ffprobe.json').is_file():
+            return outputs
+        if self.valid(row, '_audio_source'):
+            return outputs
+        source = row['source']
+        directory = self.directory(row['id'])
+        formats = source.get('metadata', {}).get('formats') or source.get('formats') or []
+        protocols = ('https', 'm3u8_native', 'http_dash_segments') if source['provider'] == 'webpage' else ('https',)
+        def eligible(f):
+            return (isinstance(f, dict) and isinstance(f.get('url'), str) and f['url'].startswith('https://')
+                    and not f.get('has_drm') and f.get('ext') in ('mp4', 'm4a', 'webm', 'mov')
+                    and (f.get('protocol') or 'https') in protocols and f.get('acodec') != 'none')
+        candidates = [f for f in formats if eligible(f)]
+        candidates.sort(key=lambda f: (f.get('vcodec') != 'none', abs((reported_duration(f.get('abr')) or 128) - 128)))
+        # Saved stream bytes are evidence, even after the provider URL expires.
+        for index, fmt in sorted(enumerate(source.get('formats', [])), key=lambda item: item[1].get('vcodec') != 'none'):
+            name = '_stream' + str(index)
+            if fmt.get('acodec') != 'none' and self.valid(row, name):
+                outputs['_audio_source'] = dict(outputs[name])
+                outputs['_audio_acquisition'] = {'mode': 'saved_audio_only' if fmt.get('vcodec') == 'none' else 'saved_muxed_source'}
+                return outputs
+        if self.valid(row, 'video'):
+            outputs['_audio_source'] = dict(outputs['video'])
+            outputs['_audio_acquisition'] = {'mode': 'saved_video'}
+            return outputs
+        if source['provider'] == 'direct':
+            candidates = [{'url': source['url'], 'ext': Path(urllib.parse.urlsplit(source['url']).path).suffix[1:], 'protocol': 'https'}]
+        if not candidates:
+            raise VideoError('No supported audio source is available. Any saved captions remain readable; use an authorized downloadable source.')
+        if source['provider'] in (*MEDIA_HOSTS, 'webpage') and time.time() - source['retrieved_at'] > 600:
+            preview = self.inspect(source['url'])
+            with self.db() as db:
+                refreshed = json.loads(db.execute('SELECT payload FROM inspections WHERE id=?', (preview['inspection'],)).fetchone()[0])
+                db.execute('UPDATE jobs SET source=? WHERE id=?', (json.dumps(refreshed), row['id']))
+            return self._audio_source(dict(row, source=refreshed))
+        fmt = candidates[0]
+        audio_only = fmt.get('vcodec') == 'none'
+        self.progress('Acquiring audio only for transcription.' if audio_only else 'This source offers combined audio/video only; acquiring it for audio extraction. Full-video processing remains optional.')
+        path = directory / ('acquired-audio.' + fmt['ext'])
+        if fmt.get('protocol') in ('m3u8_native', 'http_dash_segments'):
+            request = directory / 'audio-source-request.json'
+            atomic_json(request, {'format': fmt, 'target': path.name, 'remaining_bytes': MAX_VIDEO})
+            self.run(self.extractor_command('download', request), directory, 900)
+        else:
+            connection, response = public_request(fmt['url'], self.media_headers(fmt), allowed_hosts=MEDIA_HOSTS.get(source['provider']))
+            temporary = path.with_suffix(path.suffix + '.part')
+            try:
+                total = 0
+                declared = response.getheader('Content-Length')
+                if declared and int(declared) > MAX_VIDEO:
+                    raise VideoError('The audio source exceeds the 500 MiB limit.')
+                with temporary.open('wb') as stream:
+                    temporary.chmod(0o600)
+                    while True:
+                        self.check_limits()
+                        block = response.read(256 * 1024)
+                        if not block:
+                            break
+                        total += len(block)
+                        if total > MAX_VIDEO:
+                            raise VideoError('The audio source exceeds the 500 MiB limit.')
+                        stream.write(block)
+                    if not total or (declared and total != int(declared)):
+                        raise VideoError('The audio source was incomplete. Retry the saved job.', retry=True)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            except (OSError, http.client.HTTPException):
+                raise VideoError('Audio acquisition was interrupted. Retry the saved job.', retry=True)
+            finally:
+                connection.close()
+                temporary.unlink(missing_ok=True)
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_VIDEO:
+            raise VideoError('No bounded audio source was saved.')
+        self.record(outputs, '_audio_source', path, 'application/octet-stream')
+        outputs['_audio_acquisition'] = {'mode': 'audio_only' if audio_only else 'muxed_source',
+            'format_id': str(fmt.get('format_id') or '')[:100], 'retrieved_at': time.time()}
+        return outputs
+
+    @staticmethod
+    def media_headers(fmt):
+        headers = {'User-Agent': 'Wideband-Adopt/1.0', 'Accept-Encoding': 'identity'}
+        for key in ('User-Agent', 'Accept', 'Accept-Language', 'Referer', 'Origin', 'Sec-Fetch-Mode'):
+            value = (fmt.get('http_headers') or {}).get(key)
+            if isinstance(value, str) and len(value) <= 2048 and '\r' not in value and '\n' not in value:
+                headers[key] = value
+        return headers
+
+    def _video(self, row):
+        if row['source']['provider'] != 'direct' and not any(f.get('vcodec') != 'none' for f in row['source'].get('formats', [])):
+            raise VideoError('This source exposes captions or audio only; no supported full-video format is available. Your transcript is preserved.')
+        self.progress('Fetching optional full video; the transcript remains available.')
+        return self._download(row)
 
     def _download(self, row):
         directory = self.directory(row['id'])
@@ -930,11 +1113,36 @@ class VideoStore:
         return outputs
 
     def _audio(self, row):
-        if not self.valid(row, 'video'):
-            raise VideoError('The preserved video changed or is missing. Review the job before retrying.')
+        if self.valid(row, 'audio') and (self.directory(row['id']) / 'ffprobe.json').is_file():
+            return row['outputs']
+        input_name = '_audio_source' if self.valid(row, '_audio_source') else 'video'
+        if not self.valid(row, input_name):
+            raise VideoError('The preserved audio source changed or is missing. Review the job before retrying.')
+        language = row['source'].get('metadata', {}).get('language')
+        if language and not str(language).lower().startswith('en'):
+            raise VideoError('The existing speech model supports English only; source language is ' + str(language)[:40] +
+                             '. Saved captions remain readable. A reviewed multilingual local model is required for audio transcription.')
         directory = self.directory(row['id'])
         outputs = dict(row['outputs'])
-        video = directory / outputs['video']['path']
+        video = directory / outputs[input_name]['path']
+        probe = json.loads(self.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
+            '-show_format', '-show_streams', '-of', 'json', str(video)], directory, 30, offline=True))
+        duration = reported_duration(probe.get('format', {}).get('duration'))
+        if not duration or not any(s.get('codec_type') == 'audio' for s in probe.get('streams', [])):
+            raise VideoError('The acquired source has no verifiable complete audio duration.')
+        if duration > MAX_SECONDS:
+            raise VideoError('The acquired audio exceeds the 90-minute limit. Transcription has not started.')
+        reported = row['source'].get('duration')
+        if reported and duration + max(2, reported * .03) < reported:
+            raise VideoError('The acquired audio is shorter than the reported source. It is not a complete transcript source.')
+        atomic_json(directory / 'ffprobe.json', probe)
+        self.record(outputs, '_probe', directory / 'ffprobe.json')
+        source = dict(row['source'], reported_duration=row['source'].get('reported_duration', reported),
+                      duration=duration, duration_verification='audio_probe')
+        with self.db() as db:
+            db.execute('UPDATE jobs SET source=? WHERE id=?', (json.dumps(source), row['id']))
+        atomic_json(directory / 'source-metadata-private.json', source)
+        self.record(outputs, '_source', directory / 'source-metadata-private.json')
         audio = directory / 'audio.wav'
         self.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file,pipe',
                   '-i', str(video), '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', str(audio)],
@@ -997,10 +1205,10 @@ class VideoStore:
             if not checkpoint.is_file():
                 wav = base.with_suffix('.wav')
                 self.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file,pipe',
-                          '-ss', str(start), '-i', str(directory / 'audio.wav'), '-t', str(chunk_length),
+                          '-ss', str(start), '-i', str(directory / row['outputs']['audio']['path']), '-t', str(chunk_length),
                           '-c:a', 'pcm_s16le', str(wav)], directory, 120, offline=True)
                 self.run(['whisper-cli', '-m', str(self.whisper_model), '-f', str(wav),
-                          '-l', 'en', '-t', '2', '-oj', '-of', str(base) + '-raw', '-np'],
+                          '-l', 'en', '-t', '2', '-ng', '-oj', '-of', str(base) + '-raw', '-np'],
                          directory, 600, offline=True)
                 raw = json.loads(Path(str(base) + '-raw.json').read_text())
                 if not isinstance(raw.get('transcription'), list):
@@ -1041,7 +1249,7 @@ class VideoStore:
                 self.record(outputs, 'transcript', partial_text, 'text/plain; charset=utf-8')
                 outputs['_transcript'] = {'status': 'partial',
                     'processed_seconds': min(duration, start + chunk_length), 'total_seconds': duration,
-                    'recipe_sha256': recipe_hash}
+                    'recipe_sha256': recipe_hash, 'origin': 'local_asr', 'language': 'en', 'accuracy': 'unreviewed_asr'}
                 self.reference_outputs(outputs, directory, row['source'], segments)
                 with self.db() as db:
                     db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?',
@@ -1067,7 +1275,9 @@ class VideoStore:
                     **recipe, 'boundary_review_required': any(s['boundary_review'] for s in segments)})
         self.record(outputs, '_asr', directory / 'transcription-run.json')
         outputs['_transcript'] = {'status': 'ready', 'processed_seconds': duration, 'total_seconds': duration,
-                                  'recipe_sha256': recipe_hash}
+                                  'recipe_sha256': recipe_hash, 'origin': 'local_asr', 'language': 'en',
+                                  'accuracy': 'unreviewed_asr', 'model': self.whisper_model.name,
+                                  'coverage_note': 'All acquired audio chunks processed; speech recognition accuracy requires review.'}
         self.reference_outputs(outputs, directory, row['source'], segments)
         with self.db() as db:
             db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?', (json.dumps(outputs), time.time(), row['id']))
@@ -1307,8 +1517,8 @@ class VideoStore:
                 raise VideoError('Required evidence changed or is missing: ' + required)
         if row['outputs'].get('_transcript', {}).get('status') == 'partial':
             raise VideoError('Finish transcription before packaging a reusable workflow.')
-        if not any(self.valid(row, name) for name in ('video', '_stream0')):
-            raise VideoError('The preserved source video is missing or changed.')
+        if not any(self.valid(row, name) for name in ('video', '_stream0', 'audio', '_audio_source', '_captions')):
+            raise VideoError('The preserved caption or media source is missing or changed.')
         directory = self.directory(row['id'])
         outputs = dict(row['outputs'])
         segments = json.loads((directory / outputs['segments']['path']).read_text())
@@ -1347,10 +1557,11 @@ class VideoStore:
         source = {key: row['source'].get(key) for key in ('provider', 'extractor', 'source_id', 'public_url',
             'title', 'creator', 'duration', 'reported_duration', 'duration_verification', 'license', 'upload_date', 'retrieved_at')}
         source.update(job=row['id'], review_status='draft', generated_code=False, skill_installed=False,
+            transcript_provenance=outputs.get('_transcript', {}),
             structure_principle=plan['structure_principle'], plan_origin=proposed.get('origin', {}),
             repository_references=repository_references(row['source'], segments),
             media={name: {'sha256': item['sha256'], 'bytes': item['bytes'], 'vault_job': row['id']}
-                   for name, item in outputs.items() if name in ('video', 'audio', '_stream0', '_stream1')},
+                   for name, item in outputs.items() if name in ('video', 'audio', '_stream0', '_stream1', '_audio_source', '_captions')},
             document_sha256={name: sha(repo / name) for name in ('SKILL.md', 'execution-plan.md', 'transcript.json')})
         atomic_json(repo / 'source.json', source)
         atomic_text(directory / 'skill-draft.md', skill)
@@ -1479,7 +1690,7 @@ class VideoMixin:
                 result = {'preview': store.inspect(body.get('url'))}
             elif path == '/api/video/jobs':
                 result = {'job': store.enqueue(body.get('inspection'), body.get('confirmed') is True)}
-            elif re.fullmatch(r'/api/video/jobs/VID-[a-f0-9]{16}/(retry|cancel|accept|organize|build-repo)', path):
+            elif re.fullmatch(r'/api/video/jobs/VID-[a-f0-9]{16}/(retry|cancel|accept|organize|build-repo|fetch-video)', path):
                 parts = path.split('/')
                 result = {'job': store.action(parts[4], parts[5])}
             else:

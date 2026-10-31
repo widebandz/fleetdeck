@@ -39,7 +39,11 @@ class VideoTests(unittest.TestCase):
                   'retrieved_at': time.time()}
         with self.store.db() as db:
             db.execute('INSERT INTO inspections VALUES(?,?,?)', ('preview', time.time(), json.dumps(source)))
-        return self.store.enqueue('preview', True)['id']
+        job_id = self.store.enqueue('preview', True)['id']
+        # Exercise persisted jobs from the former download-first pipeline.
+        with self.store.db() as db:
+            db.execute("UPDATE jobs SET stage='download' WHERE id=?", (job_id,))
+        return job_id
 
     def handler(self, path, body=None, **headers):
         handler = object.__new__(adopt_server.Handler)
@@ -332,9 +336,9 @@ class VideoTests(unittest.TestCase):
             self.store._step(job_id)
         self.assertEqual(self.store.get(job_id)['state'], 'retry_scheduled')
         self.store.action(job_id, 'retry')
-        with patch.object(self.store, '_download', return_value=outputs):
+        with patch.object(self.store, '_captions', return_value=outputs):
             self.store._step(job_id)
-        self.assertEqual(self.store.get(job_id)['stage'], 'audio')
+        self.assertEqual(self.store.get(job_id)['stage'], 'audio-source')
         self.assertTrue(self.store.valid(self.store._row(job_id), '_stream0'))
 
     def test_citations_reject_fabricated_quotes_and_segment_ids(self):
