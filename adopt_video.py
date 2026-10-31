@@ -37,7 +37,10 @@ from adopt_captions import MAX_CAPTION_BYTES, caption_tracks, parse_captions, ca
 
 MAX_VIDEO = 500 * 1024**2
 MAX_JOB = 2 * 1024**3
-MAX_SECONDS = 90 * 60
+MAX_SECONDS = int(os.environ.get('WB_VIDEO_MAX_MINUTES') or 90) * 60
+# Local uploads (step 2): bounded so upload + 16 kHz WAV stay inside MAX_JOB.
+MAX_UPLOAD = int(os.environ.get('WB_VIDEO_MAX_UPLOAD_MIB') or 1024) * 1024**2
+LOCAL_EXTENSIONS = ('mp4', 'mov', 'mkv', 'webm', 'm4a', 'mp3', 'wav', 'aac', 'flac', 'ogg')
 SHORT_SECONDS = 20 * 60
 SHORT_ACTIVE_SECONDS = 45 * 60
 LONG_ACTIVE_SECONDS = 2 * 60 * 60
@@ -265,8 +268,37 @@ def choose_media(videos, formats, provider, duration):
     return selected, estimate
 
 
+def quote_words(text):
+    return ' '.join(re.sub(r"[^\w\s']", ' ', text.lower()).split())
+
+
+def quote_in(quote, cited):
+    """True when every word of the quote comes from the cited segments, in order.
+
+    Punctuation and case are ignored, because speech recognition splits one
+    sentence across segments (adding a full stop at the break) and models
+    re-case it. '...' or an ellipsis separates parts that must appear in order.
+    Words that are not in the cited segments still fail.
+    """
+    cited, position = ' ' + quote_words(cited) + ' ', 0
+    parts = [quote_words(part) for part in re.split(r'\.{3}|\u2026', quote)]
+    parts = [part for part in parts if part]
+    if not parts or sum(len(part) for part in parts) < 3:
+        return False
+    for part in parts:                       # whole words only
+        found = cited.find(' ' + part + ' ', position)
+        if found < 0:
+            return False
+        position = found + len(part) + 1
+    return True
+
+
 def active_budget(source):
-    return LONG_ACTIVE_SECONDS if (source.get('duration') or 0) > SHORT_SECONDS else SHORT_ACTIVE_SECONDS
+    duration = source.get('duration') or 0
+    if duration <= SHORT_SECONDS:
+        return SHORT_ACTIVE_SECONDS
+    # Long recordings get at least real time to process (GPU runs far faster).
+    return max(LONG_ACTIVE_SECONDS, int(duration))
 
 
 def compact_requirements(requirements, limit=24000):
@@ -485,7 +517,9 @@ class VideoStore:
                        '(allow file-map-executable ' +
                        ' '.join('(subpath ' + quote(p) + ')' for p in
                                 ('/System', '/usr', '/opt/homebrew', '/Library/Apple', '/private/var/db/dyld')) + ')'
-                       '(allow file-read-metadata)(allow file-read* ' +
+                       # Current Homebrew ffmpeg/ffprobe (9.x) abort (SIGABRT) unless they can
+                       # read the root directory entry itself; only "/", not its subtree.
+                       '(allow file-read-metadata)(allow file-read* (literal "/"))(allow file-read* ' +
                        ' '.join('(subpath ' + quote(p) + ')' for p in reads) + ')'
                        '(allow file-write* (subpath ' + quote(directory) + ')(literal "/dev/null"))')
             argv = ['/usr/bin/sandbox-exec', '-p', profile, *argv]
@@ -584,7 +618,7 @@ class VideoStore:
             if metadata.get('is_live') or metadata.get('live_status') in ('is_live', 'is_upcoming'):
                 raise VideoError('This source is live or upcoming. Use a completed video.')
             if duration is not None and duration > MAX_SECONDS:
-                raise VideoError('The source reports a video longer than the 90-minute limit.')
+                raise VideoError(f'The source reports a video longer than the {MAX_SECONDS // 60}-minute limit.')
             if metadata.get('has_drm'):
                 raise VideoError('This video is DRM protected. Provide an authorized downloadable video file.')
             protocols = ('https', 'm3u8_native', 'http_dash_segments') if provider == 'webpage' else ('https',)
@@ -640,6 +674,48 @@ class VideoStore:
                 'notice': 'Local ' + ('English' if self.speech_language == 'en' else 'multilingual') +
                           ' transcription, a reviewed execution plan and a draft skill repo. '
                           'Public video links are attempted; site restrictions may prevent download. Source media stays private.'}
+
+    def inspect_local(self, path, filename, digest):
+        """Turn an uploaded file into a reviewable inspection (same confirm flow as links)."""
+        path = Path(path).resolve()       # the sandbox matches real paths (/var -> /private/var)
+        folder = path.parent              # each upload has its own folder; the probe runs inside it
+        def reject(message):
+            shutil.rmtree(folder, ignore_errors=True)
+            raise VideoError(message)
+        if not self.inspection_lock.acquire(blocking=False):
+            reject('Another source inspection is running. Try again shortly.')
+        try:
+            try:
+                probe = json.loads(self.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
+                    '-show_format', '-show_streams', '-of', 'json', str(path)], folder, 30, offline=True))
+            except (VideoError, ValueError):
+                reject('This file could not be read as audio or video.')
+            duration = reported_duration(probe.get('format', {}).get('duration'))
+            if not duration or not any(s.get('codec_type') == 'audio' for s in probe.get('streams', [])):
+                reject('This file has no readable audio track.')
+            if duration > MAX_SECONDS:
+                reject(f'This file is longer than the {MAX_SECONDS // 60}-minute limit.')
+            has_video = any(s.get('codec_type') == 'video' and s.get('disposition', {}).get('attached_pic') != 1
+                            for s in probe.get('streams', []))
+            source = {'url': '', 'provider': 'local', 'source_id': digest[:24], 'public_url': '',
+                      'title': Path(filename).name[:300] or 'Local file', 'creator': None,
+                      'duration': duration, 'duration_verification': 'file_probe', 'license': None,
+                      'retrieved_at': time.time(), 'local_file': str(path), 'local_sha256': digest,
+                      'local_kind': 'video' if has_video else 'audio', 'metadata': {}}
+            identifier = secrets.token_hex(16)
+            with self.db() as db:
+                db.execute('DELETE FROM inspections WHERE created<?', (time.time() - 1800,))
+                db.execute('INSERT INTO inspections VALUES(?,?,?)', (identifier, time.time(), json.dumps(source)))
+            # Upload folders nobody confirmed within a day are dropped.
+            for stale in (self.root / 'uploads').glob('*'):
+                if stale != folder and stale.stat().st_mtime < time.time() - 86400:
+                    shutil.rmtree(stale, ignore_errors=True)
+            return {'inspection': identifier, 'title': source['title'], 'source_url': 'Local file · ' + source['local_kind'],
+                    'duration': duration, 'creator': None, 'limits': self.preflight()['limits'],
+                    'notice': 'Local ' + ('English' if self.speech_language == 'en' else 'multilingual') +
+                              ' transcription, a reviewed execution plan and a draft skill repo. The file stays on this machine.'}
+        finally:
+            self.inspection_lock.release()
 
     def enqueue(self, identifier, confirmed=False):
         if not confirmed:
@@ -918,6 +994,21 @@ class VideoStore:
             return outputs
         source = row['source']
         directory = self.directory(row['id'])
+        if source.get('provider') == 'local':
+            upload = Path(source.get('local_file') or '')
+            suffix = upload.suffix.lower().lstrip('.')
+            target = directory / ('source.' + (suffix if suffix in LOCAL_EXTENSIONS else 'bin'))
+            if not target.is_file():
+                if (upload.is_symlink() or not upload.is_file()
+                        or upload.parent.parent != (self.root / 'uploads').resolve()
+                        or sha(upload) != source.get('local_sha256')):
+                    raise VideoError('The uploaded file is missing or changed. Upload it again.')
+                os.replace(upload, target)
+                shutil.rmtree(upload.parent, ignore_errors=True)
+            self.record(outputs, '_audio_source', target, 'application/octet-stream')
+            outputs['_audio_acquisition'] = {'mode': 'local_upload', 'kind': source.get('local_kind'),
+                                             'retrieved_at': time.time()}
+            return outputs
         formats = source.get('metadata', {}).get('formats') or source.get('formats') or []
         protocols = ('https', 'm3u8_native', 'http_dash_segments') if source['provider'] == 'webpage' else ('https',)
         def eligible(f):
@@ -1145,7 +1236,7 @@ class VideoStore:
         if not duration or not any(s.get('codec_type') == 'audio' for s in probe.get('streams', [])):
             raise VideoError('The acquired source has no verifiable complete audio duration.')
         if duration > MAX_SECONDS:
-            raise VideoError('The acquired audio exceeds the 90-minute limit. Transcription has not started.')
+            raise VideoError(f'The acquired audio exceeds the {MAX_SECONDS // 60}-minute limit. Transcription has not started.')
         reported = row['source'].get('duration')
         if reported and duration + max(2, reported * .03) < reported:
             raise VideoError('The acquired audio is shorter than the reported source. It is not a complete transcript source.')
@@ -1460,7 +1551,7 @@ class VideoStore:
             if (not isinstance(refs, list) or not refs or len(refs) > 12
                     or any(not isinstance(r, str) or r not in evidence for r in refs)
                     or not isinstance(quote, str) or not 3 <= len(quote) <= 600
-                    or ' '.join(quote.split()) not in ' '.join(' '.join(evidence[r] for r in refs).split())):
+                    or not quote_in(quote, ' '.join(evidence[r] for r in refs))):
                 raise VideoError('An execution step has no valid transcript quote or timestamp reference.')
             cleaned.append({k: step[k] for k in ('title', 'action', 'deliverable', 'check', 'evidence', 'quote')})
         result = {k: data[k] for k in ('title', 'goal', 'skill_name', 'skill_description', 'inputs', 'success_criteria', 'open_questions')}
@@ -1692,6 +1783,69 @@ class VideoMixin:
                 self.video_json(404, {'ok': False, 'error': 'No such video route.'})
         except VideoError as error:
             self.video_json(400, {'ok': False, 'error': str(error)})
+        return True
+
+    def video_upload(self):
+        """POST /api/video/upload: stream one local audio/video file to disk.
+
+        Same guards as video_post (tailnet host, same origin, Adopt token). The
+        body is the raw file; X-Filename carries the URL-encoded name. Size is
+        capped by MAX_UPLOAD, hashed while streaming, never held in memory.
+        """
+        store = self.server.video
+        origin = self.headers.get('Origin')
+        try:
+            origin_host = urllib.parse.urlsplit(origin).netloc if origin else None
+        except ValueError:
+            origin_host = ''
+        if (not self.video_host_allowed() or (origin and origin_host != self.headers.get('Host'))
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') == 'cross-site'
+                or not hmac.compare_digest(self.headers.get('X-Adopt-Token', ''), store.token)):
+            self.close_connection = True
+            self.video_json(403, {'ok': False, 'error': 'Reload Adopt and use its review buttons to continue.'})
+            return True
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = -1
+        name = urllib.parse.unquote(self.headers.get('X-Filename') or '')[:300]
+        ext = Path(name).suffix.lower().lstrip('.')
+        if self.headers.get('Transfer-Encoding') or length <= 0 or length > MAX_UPLOAD:
+            self.close_connection = True
+            self.video_json(413, {'ok': False, 'error': f'Upload one file up to {MAX_UPLOAD // 1024**2} MiB.'})
+            return True
+        if ext not in LOCAL_EXTENSIONS or '/' in name or '\\' in name:
+            self.close_connection = True
+            self.video_json(400, {'ok': False, 'error': 'Supported files: ' + ', '.join('.' + e for e in LOCAL_EXTENSIONS) + '.'})
+            return True
+        uploads = store.root / 'uploads'
+        uploads.mkdir(mode=0o700, exist_ok=True)
+        folder = uploads / secrets.token_hex(12)
+        folder.mkdir(mode=0o700)
+        path = folder / ('upload.' + ext)
+        digest, remaining = hashlib.sha256(), length
+        try:
+            with open(path, 'xb') as stream:
+                while remaining:
+                    block = self.rfile.read(min(1024**2, remaining))
+                    if not block:
+                        raise OSError('upload ended early')
+                    digest.update(block)
+                    stream.write(block)
+                    remaining -= len(block)
+                stream.flush()
+                os.fsync(stream.fileno())
+            preview = store.inspect_local(path, name, digest.hexdigest())
+        except VideoError as error:
+            shutil.rmtree(folder, ignore_errors=True)
+            self.video_json(400, {'ok': False, 'error': str(error)})
+            return True
+        except OSError:
+            shutil.rmtree(folder, ignore_errors=True)
+            self.close_connection = True
+            self.video_json(400, {'ok': False, 'error': 'The upload did not finish. Try again.'})
+            return True
+        self.video_json(200, {'ok': True, 'preview': preview})
         return True
 
     def video_post(self, path, body):

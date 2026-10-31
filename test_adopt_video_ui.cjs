@@ -18,7 +18,8 @@ class Element {
 }
 
 function page(responses, hash = '') {
-  const elements = new Map(['#detail', '#inspect', '#error', '#checks', '#capacity', '#link-support', '#source-limits', '#jobs', '#consent', '#inspect-button', '#url', '#preview', '#intake-status'].map(id => [id, new Element('div')]));
+  const elements = new Map(['#detail', '#inspect', '#error', '#checks', '#capacity', '#link-support', '#source-limits', '#jobs', '#consent', '#inspect-button', '#url', '#preview', '#intake-status', '#upload', '#file', '#upload-button'].map(id => [id, new Element('div')]));
+  elements.get('#file').files = [];
   const requests = [];
   const document = {
     createElement: tag => new Element(tag),
@@ -218,4 +219,50 @@ test('a recovered transcript is visibly ready while its original automatic failu
   assert(descendants(root).some(e => e.href === '/text?download=1' && e.textContent === 'Download TXT'));
   assert(descendants(root).some(e => e.href === '/audio?download=1' && e.textContent === 'Download audio'));
   assert(!descendants(root).some(e => e.tagName === 'button' && e.textContent === 'Retry saved job'));
+});
+
+test('a consented local file uploads raw, then queues only the returned upload nonce', async () => {
+  const queued = job({state: 'queued', stage: 'captions', files: {}, transcript: {status: 'pending'}});
+  const preflight = {tools: {}, worker_running: true, free_bytes: 10 * 1024**3,
+    capabilities: {transcript_first: true, public_video_pages: true, long_video: true, repository_references: true}};
+  const ui = page({'/api/video/upload': {preview: {inspection: 'upload-nonce', title: 'Voice memo.m4a',
+      source_url: 'Local file · audio', duration: 75, notice: 'The file stays on this machine.'}},
+    '/api/video/jobs': {job: queued}, '/api/video/state': {token: 'csrf', preflight, jobs: [queued]}});
+  const file = {name: 'Voice memo.m4a', size: 3 * 1048576};
+  ui.elements.get('#file').files = [file];
+  ui.elements.get('#consent').checked = true;
+  vm.runInContext("token='csrf';canTranscribe=true", ui.context);
+  await vm.runInContext("document.querySelector('#upload').onsubmit({preventDefault(){}})", ui.context);
+  assert.deepEqual(ui.requests.slice(0, 2).map(r => r.url), ['/api/video/upload', '/api/video/jobs']);
+  assert.equal(ui.requests[0].options.body, file);
+  assert.equal(ui.requests[0].options.headers['X-Filename'], 'Voice%20memo.m4a');
+  assert.equal(ui.requests[0].options.headers['X-Adopt-Token'], 'csrf');
+  assert.deepEqual(JSON.parse(ui.requests[1].options.body), {inspection: 'upload-nonce', confirmed: true});
+  assert.match(ui.elements.get('#intake-status').textContent, /Transcript job started/);
+  assert.match(ui.elements.get('#preview').textContent, /Local file · audio/);
+});
+
+test('upload needs a ready worker, consent and a chosen file', async () => {
+  const ui = page({});
+  await vm.runInContext("document.querySelector('#upload').onsubmit({preventDefault(){}})", ui.context);
+  assert.match(ui.elements.get('#error').textContent, /worker needs to be ready/);
+  vm.runInContext('canTranscribe=true', ui.context);
+  await vm.runInContext("document.querySelector('#upload').onsubmit({preventDefault(){}})", ui.context);
+  assert.match(ui.elements.get('#error').textContent, /Confirm that you may transcribe/);
+  ui.elements.get('#consent').checked = true;
+  await vm.runInContext("document.querySelector('#upload').onsubmit({preventDefault(){}})", ui.context);
+  assert.match(ui.elements.get('#error').textContent, /Choose a file first/);
+  assert.equal(ui.requests.length, 0);
+});
+
+test('a rejected upload never enqueues and restores the upload button', async () => {
+  const ui = page({'/api/video/upload': new Error('This file has no readable audio track.')});
+  ui.elements.get('#file').files = [{name: 'silent.mp4', size: 1048576}];
+  ui.elements.get('#consent').checked = true;
+  vm.runInContext('canTranscribe=true', ui.context);
+  await vm.runInContext("document.querySelector('#upload').onsubmit({preventDefault(){}})", ui.context);
+  assert.equal(ui.requests.length, 1);
+  assert.match(ui.elements.get('#error').textContent, /no readable audio/);
+  assert.equal(ui.elements.get('#upload-button').textContent, 'Upload & transcribe file');
+  assert.equal(ui.elements.get('#upload-button').disabled, false);
 });

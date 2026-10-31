@@ -264,6 +264,10 @@ class Handler(VideoMixin, BaseHTTPRequestHandler):
         if not self.allowed():
             self.close_connection = True
             return self._send(403, json.dumps({"ok": False, "error": "tailnet only"}))
+        # Local file uploads stream their own body (bounded), ahead of the
+        # 32 KiB JSON limit below, which they would otherwise always exceed.
+        if self.path.split("?")[0] == "/api/video/upload" and self.video_upload():
+            return
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n < 0 or n > 32768 or self.headers.get("Transfer-Encoding"):

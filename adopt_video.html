@@ -15,7 +15,7 @@ header,nav,.actions,.status,.heading{display:flex;align-items:center;gap:14px;fl
 <div id="error" class="notice error" role="alert" hidden></div>
 <p id="link-support" class="notice" hidden>New video transcription is waiting for the saved update to be activated. Read and download your saved transcripts below.</p>
 <section class="card" aria-labelledby="new-title"><h2 id="new-title">Start with a video link</h2>
-<form id="inspect"><input id="url" type="url" aria-label="Video URL" placeholder="Paste an Instagram, YouTube, or public video link" required autocomplete="off"><button id="inspect-button" class="primary" disabled>Download &amp; extract transcript</button><label style="flex-basis:100%"><input id="consent" type="checkbox" required> I have permission to download and transcribe this source.</label></form><p id="intake-status" class="muted" role="status" aria-live="polite">Checking the transcript worker…</p>
+<form id="inspect"><input id="url" type="url" aria-label="Video URL" placeholder="Paste an Instagram, YouTube, or public video link" required autocomplete="off"><button id="inspect-button" class="primary" disabled>Download &amp; extract transcript</button><label style="flex-basis:100%"><input id="consent" type="checkbox" required> I have permission to download and transcribe this source.</label></form><form id="upload" style="margin-top:.6rem"><input id="file" type="file" accept="audio/*,video/*,.mkv,.flac,.ogg,.m4a" aria-label="Local audio or video file"><button id="upload-button" class="primary" disabled>Upload &amp; transcribe file</button><small class="muted" style="flex-basis:100%">Or choose a video or audio file on this device: .mp4 .mov .mkv .webm .m4a .mp3 .wav .aac .flac .ogg. It stays on this machine.</small></form><p id="intake-status" class="muted" role="status" aria-live="polite">Checking the transcript worker…</p>
 <p class="muted"><small id="source-limits">Checking the running worker’s source limits…</small></p>
 <div id="preview" hidden></div><details><summary>Local readiness</summary><div id="checks" class="checks"></div><p id="capacity" class="muted"></p></details></section>
 <div class="grid"><aside class="card"><h2>Saved jobs</h2><p class="muted"><small>Progress survives closing this page and restarting Adopt.</small></p><div id="jobs" aria-live="polite"></div></aside><section id="detail" class="card" aria-label="Job progress and evidence"><p class="empty">Select a saved job, or inspect a video to start.</p></section></div>
@@ -32,7 +32,7 @@ async function api(path,body){const opts=body===undefined?{}:{method:'POST',head
 function link(text,url,primary=false){const a=el('a',text,'button'+(primary?' primary':''));a.href=url;return a;}
 function time(ms){const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
 function seek(ms){const v=$('#player');if(v){v.currentTime=ms/1000;v.focus();v.scrollIntoView({block:'center',behavior:'smooth'});}}
-function intakeControl(){const button=$('#inspect-button');button.disabled=submitting||!canTranscribe||!$('#consent').checked;}
+function intakeControl(){const button=$('#inspect-button');button.disabled=submitting||!canTranscribe||!$('#consent').checked;const up=$('#upload-button');if(up)up.disabled=submitting||!canTranscribe||!$('#consent').checked||!$('#file').files.length;}
 function readiness(p){canTranscribe=!!p.worker_running&&!!p.capabilities?.transcript_first;intakeControl();if(!canTranscribe){$('#intake-status').textContent=p.worker_running?'The transcript worker update is not active yet. You can read and download saved transcripts below.':'The transcript worker is unavailable. Saved transcripts remain below.';}$('#link-support').hidden=!!p.capabilities?.public_video_pages&&!!p.capabilities?.long_video&&!!p.capabilities?.repository_references&&!!p.capabilities?.transcript_first;$('#source-limits').textContent='Source-language captions, '+(p.language||'English')+' audio transcription · Public video pages and direct files · Up to '+(p.limits?.minutes||20)+' minutes on the running worker · 720p · '+(p.limits?.video_mib||500)+' MiB source. Captions first, audio transcription when needed. Site access restrictions still apply.';const box=$('#checks');box.replaceChildren();for(const [name,installed] of Object.entries(p.tools)){const outdated=name==='yt-dlp'&&p.extractor?.state==='outdated';const ok=installed&&!outdated;const label=name+(name==='yt-dlp'&&p.extractor?.version?' '+p.extractor.version:'')+(outdated?' · update needed':'');box.append(el('span',(ok?'✓ ':'○ ')+label,'pill '+(ok?'ok':'warn')));}box.append(el('span',(p.whisper_model_present?'✓ ':'○ ')+(p.speech_model?'Whisper '+p.speech_model.replace(/^ggml-|\.bin$/g,''):'English Whisper model')+(p.speech_gpu?' · GPU':''),'pill '+(p.whisper_model_present?'ok':'warn')));box.append(el('span',p.worker_running?'✓ Worker active':'○ Worker unavailable','pill '+(p.worker_running?'ok':'warn')));$('#capacity').textContent=Math.floor(p.free_bytes/1024**3)+' GiB free · 5 GiB reserve · 2 GiB per job. Qwen3.6 service and memory are checked before planning. Missing tools are not installed automatically.';}
 function history(){const box=$('#jobs');box.replaceChildren();if(!jobs.length)box.append(el('p','No video jobs yet.','empty'));for(const j of jobs){const b=el('button',undefined,'job'+(selected===j.id?' selected':''));b.append(el('strong',j.title),el('small',j.transcript?.recovery_status==='complete'?'Transcript ready':states[j.state]+' · '+labels[j.stage]));b.onclick=()=>{selected=j.id;signature='';history();render(j);};box.append(b);}}
 async function refresh(){if(polling)return;polling=true;try{const v=await api('/api/video/state');token=v.token;jobs=v.jobs;capabilities=v.preflight.capabilities||{};if(!jobs.some(j=>j.id===selected)&&jobs.length){selected=(jobs.find(j=>['queued','working','retry_scheduled'].includes(j.state))||jobs.find(j=>j.files?.segments)||jobs[0]).id;signature='';}readiness(v.preflight);history();const j=jobs.find(x=>x.id===selected);if(j)await render(j);}catch(e){error(e);}finally{polling=false;}}
@@ -74,6 +74,30 @@ $('#inspect').onsubmit=async e=>{
     await render(j);await refresh();
   }catch(err){status.textContent='The transcript could not start. Check the source issue above and try again.';error(err);}
   finally{submitting=false;button.textContent='Download & extract transcript';intakeControl();}
+};
+$('#file').onchange=intakeControl;
+$('#upload').onsubmit=async e=>{
+  e.preventDefault();
+  if(submitting)return;
+  error(null);
+  const file=$('#file').files[0];
+  if(!canTranscribe){error('The transcript worker needs to be ready before a new upload can start.');return;}
+  if(!$('#consent').checked){error('Confirm that you may transcribe this file.');return;}
+  if(!file){error('Choose a file first.');return;}
+  submitting=true;intakeControl();
+  const button=$('#upload-button'),status=$('#intake-status');
+  button.textContent='Uploading…';status.textContent='Uploading '+file.name+' ('+Math.ceil(file.size/1048576)+' MiB) to this machine…';$('#preview').hidden=true;
+  try{
+    const r=await fetch('/api/video/upload',{method:'POST',cache:'no-store',headers:{'X-Adopt-Token':token,'X-Filename':encodeURIComponent(file.name)},body:file});
+    const v=await r.json();if(!r.ok||v.ok===false)throw Error(v.error||'The upload could not finish.');
+    const p=v.preview;const box=$('#preview');box.replaceChildren(el('strong',p.title),el('p',p.source_url+(p.duration?' · '+time(p.duration*1000):''),'wrap'),el('small',p.notice));box.hidden=false;
+    button.textContent='Starting transcript…';status.textContent='File received. Starting transcription…';
+    const {job:j}=await api('/api/video/jobs',{inspection:p.inspection,confirmed:true});
+    selected=j.id;signature='';
+    status.textContent=['queued','working','retry_scheduled'].includes(j.state)?'Transcript job started. Progress and text appear below; you can close this page and return.':'Saved job selected. '+(j.message||'See its status below.');
+    await render(j);await refresh();
+  }catch(err){status.textContent='The file could not start. Check the issue above and try again.';error(err);}
+  finally{submitting=false;button.textContent='Upload & transcribe file';intakeControl();}
 };
 refresh();setInterval(refresh,2000);
 </script></body></html>
