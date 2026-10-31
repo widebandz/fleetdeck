@@ -47,6 +47,14 @@ FIRST_CHUNK_SECONDS = 30
 CHUNK_SECONDS = 120
 CHUNK_OVERLAP_SECONDS = 2
 MODEL = 'qwen3.6'
+# Speech settings (launchd env). Defaults keep the original English/CPU path.
+# WB_VIDEO_LANGUAGE: 'en' (default), 'auto' (Whisper detects per job) or an ISO
+# code such as 'es'. Anything but 'en' needs a multilingual model (a model
+# file not named *.en.bin), otherwise the worker stays English-only.
+# WB_VIDEO_WHISPER_GPU=1: Metal GPU and 8 threads instead of '-ng -t 2'.
+SPEECH_LANGUAGE = (os.environ.get('WB_VIDEO_LANGUAGE') or 'en').strip().lower()
+SPEECH_GPU = os.environ.get('WB_VIDEO_WHISPER_GPU', '') == '1'
+LANGUAGE_NAMES = {'en': 'English', 'auto': 'Auto-detected language'}
 JOB_ID = re.compile(r'VID-[a-f0-9]{16}')
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 REEL_ID = re.compile(r'[A-Za-z0-9_-]{6,64}')
@@ -319,6 +327,8 @@ class VideoStore:
         self.token = secrets.token_urlsafe(32)
         self.whisper_model = Path(os.environ.get('WB_VIDEO_WHISPER_MODEL',
                                   '~/eveng2/scripts/models/ggml-base.en.bin')).expanduser()
+        multilingual = not self.whisper_model.name.endswith('.en.bin')
+        self.speech_language = SPEECH_LANGUAGE if multilingual else 'en'
         with self.db() as db:
             db.executescript('''
               CREATE TABLE IF NOT EXISTS inspections(id TEXT PRIMARY KEY, created REAL, payload TEXT);
@@ -359,7 +369,9 @@ class VideoStore:
                                  'public_video_pages': True, 'segmented_streams': True,
                                  'long_video': True, 'repository_references': True,
                                  'transcript_first': True, 'captions': True, 'audio_first': True},
-                'language': 'English', 'reasoning_model': MODEL,
+                'language': LANGUAGE_NAMES.get(self.speech_language, self.speech_language),
+                'speech_model': self.whisper_model.name, 'speech_gpu': SPEECH_GPU,
+                'reasoning_model': MODEL,
                 'model_service': 'Checked when planning starts',
                 'free_bytes': shutil.disk_usage(self.root).free,
                 'limits': {'minutes': MAX_SECONDS // 60, 'video_mib': MAX_VIDEO // 1024**2,
@@ -625,7 +637,8 @@ class VideoStore:
         return {'inspection': identifier, 'title': source['title'], 'source_url': source['public_url'],
                 'duration': source['duration'], 'creator': source['creator'],
                 'limits': self.preflight()['limits'],
-                'notice': 'Local English transcription, a reviewed execution plan and a draft skill repo. '
+                'notice': 'Local ' + ('English' if self.speech_language == 'en' else 'multilingual') +
+                          ' transcription, a reviewed execution plan and a draft skill repo. '
                           'Public video links are attempted; site restrictions may prevent download. Source media stays private.'}
 
     def enqueue(self, identifier, confirmed=False):
@@ -637,7 +650,8 @@ class VideoStore:
             if not inspected:
                 raise VideoError('Inspect the video again; this preview expired.')
             source = json.loads(inspected['payload'])
-            identity = source['provider'] + ':' + source['source_id'] + ':english-evidence-v1'
+            identity = source['provider'] + ':' + source['source_id'] + (
+                ':english-evidence-v1' if self.speech_language == 'en' else ':evidence-v1-' + self.speech_language)
             existing = db.execute('SELECT id,state,source,outputs FROM jobs WHERE identity=?', (identity,)).fetchone()
             if existing:
                 # Re-inspection refreshes expiring provider URLs, without
@@ -1119,7 +1133,7 @@ class VideoStore:
         if not self.valid(row, input_name):
             raise VideoError('The preserved audio source changed or is missing. Review the job before retrying.')
         language = row['source'].get('metadata', {}).get('language')
-        if language and not str(language).lower().startswith('en'):
+        if self.speech_language == 'en' and language and not str(language).lower().startswith('en'):
             raise VideoError('The existing speech model supports English only; source language is ' + str(language)[:40] +
                              '. Saved captions remain readable. A reviewed multilingual local model is required for audio transcription.')
         directory = self.directory(row['id'])
@@ -1177,14 +1191,17 @@ class VideoStore:
 
     def _transcribe(self, row):
         if not self.whisper_model.is_file() or not shutil.which('whisper-cli'):
-            raise VideoError('Whisper CLI or the English model is missing. Configure the existing local model before retrying.')
+            raise VideoError('Whisper CLI or the configured speech model is missing. Configure the existing local model before retrying.')
         if not self.valid(row, 'audio'):
             raise VideoError('The preserved audio changed or is missing.')
         directory = self.directory(row['id'])
         duration = float(json.loads((directory / 'ffprobe.json').read_text())['format']['duration'])
         recipe = {'model_sha256': sha(self.whisper_model), 'audio_sha256': row['outputs']['audio']['sha256'],
-                  'language': 'en', 'first_chunk_seconds': FIRST_CHUNK_SECONDS,
+                  'language': self.speech_language, 'first_chunk_seconds': FIRST_CHUNK_SECONDS,
                   'chunk_seconds': CHUNK_SECONDS, 'overlap_seconds': CHUNK_OVERLAP_SECONDS}
+        if SPEECH_GPU:
+            recipe['gpu'] = True     # only when on, so existing CPU recipes keep their hash
+        detected = None
         recipe_hash = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
         previous_progress = row['outputs'].get('_transcript', {})
         frontier = previous_progress.get('processed_seconds', 0) if previous_progress.get('recipe_sha256') == recipe_hash else 0
@@ -1208,7 +1225,8 @@ class VideoStore:
                           '-ss', str(start), '-i', str(directory / row['outputs']['audio']['path']), '-t', str(chunk_length),
                           '-c:a', 'pcm_s16le', str(wav)], directory, 120, offline=True)
                 self.run(['whisper-cli', '-m', str(self.whisper_model), '-f', str(wav),
-                          '-l', 'en', '-t', '2', '-ng', '-oj', '-of', str(base) + '-raw', '-np'],
+                          '-l', self.speech_language, '-t', '8' if SPEECH_GPU else '2',
+                          *([] if SPEECH_GPU else ['-ng']), '-oj', '-of', str(base) + '-raw', '-np'],
                          directory, 600, offline=True)
                 raw = json.loads(Path(str(base) + '-raw.json').read_text())
                 if not isinstance(raw.get('transcription'), list):
@@ -1217,6 +1235,8 @@ class VideoStore:
                 atomic_json(checkpoint, raw)
                 wav.unlink(missing_ok=True)
             raw = json.loads(checkpoint.read_text())
+            if detected is None:
+                detected = str((raw.get('result') or {}).get('language') or '')[:12] or None
             for item in raw['transcription']:
                 offsets = item.get('offsets') or {}
                 begin, end = start * 1000 + int(offsets.get('from', 0)), start * 1000 + int(offsets.get('to', 0))
@@ -1249,7 +1269,9 @@ class VideoStore:
                 self.record(outputs, 'transcript', partial_text, 'text/plain; charset=utf-8')
                 outputs['_transcript'] = {'status': 'partial',
                     'processed_seconds': min(duration, start + chunk_length), 'total_seconds': duration,
-                    'recipe_sha256': recipe_hash, 'origin': 'local_asr', 'language': 'en', 'accuracy': 'unreviewed_asr'}
+                    'recipe_sha256': recipe_hash, 'origin': 'local_asr',
+                    'language': (detected or 'en') if self.speech_language == 'auto' else self.speech_language,
+                    'accuracy': 'unreviewed_asr'}
                 self.reference_outputs(outputs, directory, row['source'], segments)
                 with self.db() as db:
                     db.execute('UPDATE jobs SET outputs=?,updated=? WHERE id=?',
@@ -1275,7 +1297,8 @@ class VideoStore:
                     **recipe, 'boundary_review_required': any(s['boundary_review'] for s in segments)})
         self.record(outputs, '_asr', directory / 'transcription-run.json')
         outputs['_transcript'] = {'status': 'ready', 'processed_seconds': duration, 'total_seconds': duration,
-                                  'recipe_sha256': recipe_hash, 'origin': 'local_asr', 'language': 'en',
+                                  'recipe_sha256': recipe_hash, 'origin': 'local_asr',
+                                  'language': (detected or 'en') if self.speech_language == 'auto' else self.speech_language,
                                   'accuracy': 'unreviewed_asr', 'model': self.whisper_model.name,
                                   'coverage_note': 'All acquired audio chunks processed; speech recognition accuracy requires review.'}
         self.reference_outputs(outputs, directory, row['source'], segments)
