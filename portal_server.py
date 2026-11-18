@@ -5059,7 +5059,11 @@ class Handler(BaseHTTPRequestHandler):
                 "display": "fullscreen",
                 "display_override": ["fullscreen", "standalone", "minimal-ui"],
                 "background_color": "#05070a", "theme_color": "#05070a",
-                "orientation": "portrait",
+                # `portrait` here locked the installed desktop app to a phone
+                # shape on macOS, where the window cannot rotate out of it. The
+                # phone surface is already a column by layout, so it does not
+                # need the hint — and `any` lets a tablet turn sideways.
+                "orientation": "any",
                 "icons": [
                     {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
                     {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
@@ -5206,7 +5210,11 @@ class Handler(BaseHTTPRequestHandler):
                 "display_override": ["fullscreen", "standalone", "minimal-ui"],
                 "background_color": "#05070a",
                 "theme_color": "#05070a",
-                "orientation": "portrait",
+                # Not `portrait`: that permits portrait-primary AND
+                # portrait-secondary, so an installed app flips upside-down but
+                # refuses to go sideways, and on a desktop install it pins the
+                # window to a phone shape. `any` leaves the choice to the device.
+                "orientation": "any",
                 "icons": [
                     {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
                     {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
