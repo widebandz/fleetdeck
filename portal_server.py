@@ -2537,7 +2537,29 @@ SHELL_ALLOW = {"cockpit": "microphone; clipboard-read; clipboard-write"}
 # names this origin. Without that edit in ~/srv/fleetdeck-authoring the frame
 # here loads an empty document and the browser cancels the request — which is
 # what it did when this was first attempted.
-SHELLED_STATIC = {"netmap": (NETMAP_LABEL, NETMAP_URL)}
+# Gamma's own phone workspace, which runs a vendored copy of this very portal
+# — so the surface on the other side already looks and behaves like this one.
+# It is framed rather than linked because its server now names this origin in
+# frame-ancestors, which is what keeps the installed app inside its own shell
+# with no address bar.
+LINK_LABEL = "GAMMA"
+LINK_URL = os.environ.get("FLEETDECK_LINK_URL", "https://link.wideband.ai/")
+SHELLED_STATIC = {"netmap": (NETMAP_LABEL, NETMAP_URL),
+                  "link": (LINK_LABEL, LINK_URL)}
+
+# The private contract register, which lives on another tailnet host rather
+# than this machine — contracts.wideband.ai resolves to a 100.x address, so a
+# public resolver can read the name and nothing off the tailnet can reach it.
+#
+# It is NOT framed. Its server sends `frame-ancestors 'self'` and
+# `X-Frame-Options: SAMEORIGIN`, which is the correct default for a register of
+# signed contracts and is also exactly what the fleet map once sent: a frame
+# around it renders an empty document while the browser cancels the request.
+# Linking straight at it costs the installed app its standalone shell for that
+# tap; relaxing the header to name this origin is a decision for whoever owns
+# that server, not something to work around from here.
+CONTRACTS_LABEL = "CONTRACT REGISTER"
+CONTRACTS_URL = os.environ.get("FLEETDECK_CONTRACTS_URL", "https://contracts.wideband.ai/")
 
 APP_SHELL_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -4368,6 +4390,29 @@ PHONE_PAGE = """<!doctype html>
  a.key.net i{width:6px;height:6px;border-radius:50%;background:#4fe3c1;
    flex:none;animation:netpulse 2.6s ease-in-out infinite}
  @keyframes netpulse{0%,100%{opacity:.3}50%{opacity:1}}
+ /* The register gets a colder cyan and a held glow rather than a pulse. The
+    fleet map's dot pulses because the thing on the other end is live and
+    moving; a contract register is not moving, it is kept — so the light sits
+    still. Same border weight, same radius, same type as every other key, so
+    it is distinct without being a different design. */
+ a.key.wide.reg{border-color:#17525f;background:#071317;color:#5fe0f5;
+   box-shadow:0 0 0 1px rgba(95,224,245,.10),0 0 18px -6px rgba(95,224,245,.42)}
+ a.key.wide.reg:active{border-color:#5fe0f5;background:#0b2029;
+   box-shadow:0 0 0 1px rgba(95,224,245,.22),0 0 22px -5px rgba(95,224,245,.6)}
+ a.key.wide.reg i{width:6px;height:6px;border-radius:50%;background:#5fe0f5;
+   flex:none;box-shadow:0 0 8px 1px rgba(95,224,245,.75)}
+ a.key.wide.reg em{color:#2d5a66}
+ /* Gamma gets a violet-leaning cyan: the same key shape and weight, a third
+    voice rather than a third design. Its dot holds steady like the register's
+    — the device is there whether or not anything is moving on it. */
+ a.key.wide.gam{border-color:#2b4a7a;background:#080d18;color:#8fb6ff;
+   box-shadow:0 0 0 1px rgba(143,182,255,.10),0 0 18px -6px rgba(143,182,255,.40)}
+ a.key.wide.gam:active{border-color:#8fb6ff;background:#101a2e;
+   box-shadow:0 0 0 1px rgba(143,182,255,.22),0 0 22px -5px rgba(143,182,255,.58)}
+ a.key.wide.gam i{width:6px;height:6px;border-radius:50%;background:#8fb6ff;
+   flex:none;box-shadow:0 0 8px 1px rgba(143,182,255,.7)}
+ a.key.wide.gam em{color:#44608f}
+ @media(prefers-reduced-motion:reduce){a.key.net i{animation:none}}
  .st{font-size:10px;letter-spacing:.16em;color:#4a5b68}
  /* The call key gets the width and the only colour on the screen, because it
     is the one button that does something rather than going somewhere. */
@@ -4422,17 +4467,24 @@ PHONE_PAGE = """<!doctype html>
     move when the screen gains a row: it was 844 for the six tiles plus Notes
     plus the fleet map, and 864 once Cashflow joined Notes on a shared row.
     Set it below the real requirement and a phone lands in the gap and
-    scrolls — which is exactly what 393x852 did when this was left at 844. */
- @media(max-height:864px){
-   .clock{padding:14px 0 3px}
-   .date{margin-top:8px}
-   .mark{width:64px;height:64px;margin:10px auto 0}
-   .grid{gap:11px;padding:12px 0 14px}
-   a.key,span.key{min-height:92px}
-   a.key.wide{min-height:56px}
-   a.call{min-height:60px}
+    scrolls — which is exactly what 393x852 did when this was left at 844.
+
+    Measured again when the contract register joined the map: full-size content
+    is ~935px, so the first breakpoint moves to 940. And the old two tiers each
+    only fitted AT their own breakpoint — 864 fitted, 800 ran 43px over; 740
+    fitted, 667 ran 42px over — so the gap between tiers was already a place a
+    phone could land and scroll. Three tiers now, each sized to fit down to the
+    next one's edge rather than only at its own. */
+ @media(max-height:940px){
+   .clock{padding:12px 0 3px}
+   .date{margin-top:7px}
+   .mark{width:58px;height:58px;margin:9px auto 0}
+   .grid{gap:10px;padding:11px 0 12px}
+   a.key,span.key{min-height:80px}
+   a.key.wide{min-height:50px}
+   a.call{min-height:56px}
  }
- @media(max-height:740px){
+ @media(max-height:860px){
    body{padding:max(12px,env(safe-area-inset-top)) 14px
          max(14px,env(safe-area-inset-bottom))}
    .clock{padding:8px 0 2px}
@@ -4446,6 +4498,21 @@ PHONE_PAGE = """<!doctype html>
    a.call{min-height:56px;margin-bottom:9px}
    a.call .face{width:30px;height:30px}
    .foot{font-size:10px}
+ }
+ /* The short end: an SE-sized screen, where the clock gives up the most
+    because it is the element paying the least rent. Every key is still past
+    44px and nothing is removed. */
+ @media(max-height:740px){
+   .clock{padding:5px 0 1px}
+   .time{font-size:clamp(34px,11vw,56px)}
+   .date{margin-top:4px;font-size:10px}
+   .mark{width:40px;height:40px;margin:5px auto 0}
+   .grid{gap:7px;padding:7px 0 9px}
+   a.key,span.key{min-height:62px;font-size:12.5px}
+   .key svg{width:20px;height:20px}
+   a.key.wide{min-height:46px}
+   a.call{min-height:50px;margin-bottom:7px}
+   a.call .face{width:26px;height:26px}
  }
 </style></head><body>
  <div class="clock"><div class="time" id="t">--:--</div><div class="date" id="d">&nbsp;</div></div>
@@ -5291,6 +5358,20 @@ class Handler(BaseHTTPRequestHandler):
         # out of fullscreen.
         keys.append('<a class="key wide net" href="/app/netmap">'
                     '<i></i><span>%s</span></a>' % esc_html(NETMAP_LABEL))
+        # Same grammar as the key above — full width, a live dot, one word of
+        # label — in a colder cyan, so it reads as its own thing without
+        # becoming a second design. It opens outward rather than framed, and
+        # the sub-label says so instead of letting the shell break silently.
+        # Framed, so it opens like the surfaces on this machine: no address
+        # bar, no Custom Tab, the standalone shell intact. The other device is
+        # running the same portal, so crossing over should not feel like
+        # leaving the app.
+        keys.append('<a class="key wide gam" href="/app/link">'
+                    '<i></i><span>%s</span><em>the other device</em></a>'
+                    % esc_html(LINK_LABEL))
+        keys.append('<a class="key wide reg" href="%s" target="_blank" rel="noopener">'
+                    '<i></i><span>%s</span><em>opens outside</em></a>'
+                    % (esc_html(CONTRACTS_URL), esc_html(CONTRACTS_LABEL)))
 
         # The mark under the clock goes to the platform itself — the one link on
         # this screen that is the product rather than a tool for running it.
