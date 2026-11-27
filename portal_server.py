@@ -2221,7 +2221,7 @@ def home_pref(cookie_header):
 # unclickable, labelled `down`. Hiding it would make a dead service and an
 # unregistered one look identical from the one screen most likely to be opened
 # when something is wrong.
-PHONE_APPS = ["chat", "messages", "cockpit", "graph", "terminal", "work"]
+PHONE_APPS = ["chat", "messages", "cockpit", "graph", "terminal", "work", "zoe"]
 
 # Where the CALL key goes. Trace's conversational surface lives in the cockpit
 # app, because that is where the ElevenLabs SDK, the admin session and the tool
@@ -2510,6 +2510,9 @@ SHELLED_APPS = {
     # Tab. Framed like the rest, it keeps the standalone shell and inherits the
     # one bar that can get you back out.
     "atlas": "Surface Atlas",
+    # A chat app on a port of its own, installed to the phone: framed so a tap
+    # never drops the installed app into a Custom Tab.
+    "zoe": "Zoe",
 }
 
 # Permissions a framed document does NOT inherit from its parent and has to be
@@ -4155,7 +4158,8 @@ refresh();setInterval(()=>{if(!document.hidden)refresh()},5000);document.addEven
 
 
 PHONE_LABELS = {"chat": "FLEET", "cockpit": "COCKPIT", "graph": "GRAPH",
-                "work": "WORK", "messages": "MESSAGES", "terminal": "TERMINAL"}
+                "work": "WORK", "messages": "MESSAGES", "terminal": "TERMINAL",
+                "zoe": "ZOE"}
 
 
 ONBOARD_PHONE_PAGE = """<!doctype html>

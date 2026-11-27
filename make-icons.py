@@ -126,12 +126,23 @@ def render_glyph(paths, out512, fill=FILL, browser=None):
         fh.write(html)
         page = fh.name
     try:
-        subprocess.run(
-            [browser, "--headless", "--disable-gpu", "--hide-scrollbars",
-             "--force-device-scale-factor=1", f"--screenshot={out512}",
-             "--window-size=512,512", f"file://{page}"],
-            check=True, capture_output=True,
-        )
+        # The file is the result that matters. Chrome on macOS can exit 2 after
+        # writing it (a display-link error at teardown), and some headless
+        # builds never exit at all; neither is a failed render, and a missing
+        # or empty file is one whatever the exit code said.
+        try:
+            r = subprocess.run(
+                [browser, "--headless", "--disable-gpu", "--hide-scrollbars",
+                 "--force-device-scale-factor=1", f"--screenshot={out512}",
+                 "--window-size=512,512", f"file://{page}"],
+                capture_output=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            r = None
+        if not (os.path.exists(out512) and os.path.getsize(out512) > 0):
+            why = (r.stderr.decode(errors="replace")[-300:] if r is not None and r.stderr
+                   else "no screenshot written within 120 s")
+            raise RuntimeError(f"make-icons: {browser} did not render {out512}: {why}")
     finally:
         os.unlink(page)
 
