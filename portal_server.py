@@ -2594,11 +2594,10 @@ ORB_HTML = """
  box-shadow:0 10px 26px rgba(0,0,0,.6),0 0 30px rgba(0,255,209,.32),inset -7px -9px 16px rgba(0,0,0,.38),inset 4px 6px 10px rgba(255,255,255,.22);
  animation:fd-float 6s ease-in-out infinite}
 .fd-orb::after{content:"";position:absolute;left:19%;top:11%;width:36%;height:24%;border-radius:50%;background:radial-gradient(ellipse at center,rgba(255,255,255,.8),rgba(255,255,255,0) 72%);pointer-events:none}
-.fd-orb .fd-g,.fd-orb .fd-x{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .2s,transform .25s}
+.fd-orb .fd-x{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .2s,transform .25s}
 .fd-orb svg{width:28px;height:28px;fill:none;stroke:#04221f;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .fd-orb .fd-x{opacity:0;transform:rotate(-90deg) scale(.6)}
 .fd-orb .fd-x svg{width:20px;height:20px}
-#fd-orb-root:not([data-mode=closed]) .fd-orb .fd-g{opacity:0;transform:scale(.6)}
 #fd-orb-root:not([data-mode=closed]) .fd-orb .fd-x{opacity:1;transform:none}
 .fd-ring{position:absolute;left:-9px;top:-9px;right:-9px;bottom:-9px;border-radius:50%;border:1.5px solid rgba(0,255,209,.55);pointer-events:none;animation:fd-spin-a 16s linear infinite}
 .fd-ring.b{left:-4px;top:-4px;right:-4px;bottom:-4px;border-color:rgba(0,255,209,.28);animation:fd-spin-b 24s linear infinite}
@@ -2620,7 +2619,7 @@ ORB_HTML = """
 #fd-orb-root[data-mode=panel] .fd-panel{opacity:1;visibility:visible;transform:none}
 .fd-panel iframe{width:100%;height:100%;border:0;display:block;background:var(--fd-bg)}
 @media (max-width:520px){.fd-panel,#fd-orb-root.left .fd-panel{left:8px;right:8px;width:auto;height:calc(100dvh - var(--fd-y) - 86px)}}
-@media (prefers-reduced-motion:reduce){.fd-orb,.fd-ring{animation:none}.fd-item,.fd-panel,.fd-back,.fd-orb .fd-g,.fd-orb .fd-x{transition:none}}
+@media (prefers-reduced-motion:reduce){.fd-orb,.fd-ring{animation:none}.fd-item,.fd-panel,.fd-back,.fd-orb .fd-x{transition:none}}
 </style>
 <div class="fd-back"></div>
 <div class="fd-panel"><iframe data-src="__URL__" title="__LABEL__" allow="clipboard-read; clipboard-write"></iframe></div>
@@ -2629,7 +2628,7 @@ ORB_HTML = """
 __ITEMS__
 </nav>
 <div class="fd-anchor"><i class="fd-ring a"></i><i class="fd-ring b"></i>
-<button type="button" class="fd-orb" aria-label="__LABEL__ and menu" aria-expanded="false"><span class="fd-g">__GLYPH__</span><span class="fd-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span></button></div>
+<button type="button" class="fd-orb" aria-label="__LABEL__ and menu" aria-expanded="false"><span class="fd-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span></button></div>
 <script>
 (function(){
 var root=document.getElementById('fd-orb-root'),orb=root.querySelector('.fd-orb'),frame=root.querySelector('.fd-panel iframe'),talk=root.querySelector('.fd-talk'),back=root.querySelector('.fd-back');
