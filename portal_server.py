@@ -2637,7 +2637,8 @@ var KEY='fd-orb',st={};try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(
 function place(){root.classList.toggle('left',st.side==='left');if(typeof st.y==='number'){var y=Math.max(16,Math.min(innerHeight-74,st.y));root.style.setProperty('--fd-y',y+'px')}}
 place();addEventListener('resize',place);
 function set(mode){root.dataset.mode=mode;orb.setAttribute('aria-expanded',mode!=='closed'?'true':'false');
- if(mode==='panel'&&!frame.getAttribute('src'))frame.src=frame.dataset.src;}
+ if(mode==='panel'){if(!frame.getAttribute('src'))frame.src=frame.dataset.src;try{frame.focus()}catch(_){}}
+ else{try{orb.focus({preventScroll:true})}catch(_){}}}
 var drag={on:false,moved:false,x:0,y:0};
 orb.addEventListener('click',function(){if(drag.moved)return;set(root.dataset.mode==='closed'?'menu':'closed')});
 talk.addEventListener('click',function(){set('panel')});
