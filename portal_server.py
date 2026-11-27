@@ -886,6 +886,7 @@ def scan():
             # The install sheet lists only these, so it never promises a tile
             # that would come out as a screenshot of the page instead.
             "install": bool(s.get("install")),
+            "bubble": bool(s.get("bubble")),
         })
 
     # Anything listening that the registry does not know about. Kept separate and
@@ -2563,6 +2564,154 @@ SHELLED_STATIC = {"netmap": (NETMAP_LABEL, NETMAP_URL),
 # that server, not something to work around from here.
 CONTRACTS_LABEL = "CONTRACT REGISTER"
 CONTRACTS_URL = os.environ.get("FLEETDECK_CONTRACTS_URL", "https://contracts.wideband.ai/")
+
+# ── the orb ──────────────────────────────────────────────────────────────────
+#
+# One service in the registry can be flagged `"bubble": true`. It becomes a
+# floating orb on every page of this origin: a tap opens a short menu (the
+# simple screen's keys, resolved from the registry like everything else here,
+# framed where framed) and the first item opens that service as an overlay on
+# top of whatever surface was open, so an assistant is one tap away from
+# anywhere and the page underneath stays exactly where it was. Close with the
+# orb, the backdrop or Escape; the overlay keeps its state while hidden.
+#
+# It is NOT on the service's own shell (it would open itself), NOT on the
+# onboarding screens, and NOT on a page that ships a Content-Security-Policy,
+# where `default-src 'none'` would refuse the frame and the inline script
+# anyway. The orb is pure CSS and a few lines of script: no font, no image, no
+# request of its own. Drag it to the other side if it covers something; the
+# side and height are remembered per device.
+ORB_HTML = """
+<div id="fd-orb-root" data-mode="closed">
+<style>
+#fd-orb-root{--fd-teal:#00ffd1;--fd-ink:#cfe9e4;--fd-bg:#05070a;--fd-sab:env(safe-area-inset-bottom,0px);--fd-y:calc(16px + var(--fd-sab));--fd-x:16px;font:500 11px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.14em;text-transform:uppercase}
+#fd-orb-root *{box-sizing:border-box}
+.fd-anchor{position:fixed;right:var(--fd-x);bottom:var(--fd-y);width:58px;height:58px;z-index:2147483000;perspective:260px;touch-action:none}
+#fd-orb-root.left .fd-anchor{right:auto;left:var(--fd-x)}
+#fd-orb-root.dragging .fd-anchor{transform:translate(var(--fd-dx,0),var(--fd-dy,0))}
+.fd-orb{position:absolute;inset:0;border-radius:50%;border:0;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent;
+ background:radial-gradient(circle at 32% 28%,#c6fff7 0,#5dfce4 16%,#00ffd1 40%,#05b3a4 68%,#032e2b 100%);
+ box-shadow:0 10px 26px rgba(0,0,0,.6),0 0 30px rgba(0,255,209,.32),inset -7px -9px 16px rgba(0,0,0,.38),inset 4px 6px 10px rgba(255,255,255,.22);
+ animation:fd-float 6s ease-in-out infinite}
+.fd-orb::after{content:"";position:absolute;left:19%;top:11%;width:36%;height:24%;border-radius:50%;background:radial-gradient(ellipse at center,rgba(255,255,255,.8),rgba(255,255,255,0) 72%);pointer-events:none}
+.fd-orb .fd-g,.fd-orb .fd-x{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .2s,transform .25s}
+.fd-orb svg{width:28px;height:28px;fill:none;stroke:#04221f;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.fd-orb .fd-x{opacity:0;transform:rotate(-90deg) scale(.6)}
+.fd-orb .fd-x svg{width:20px;height:20px}
+#fd-orb-root:not([data-mode=closed]) .fd-orb .fd-g{opacity:0;transform:scale(.6)}
+#fd-orb-root:not([data-mode=closed]) .fd-orb .fd-x{opacity:1;transform:none}
+.fd-ring{position:absolute;left:-9px;top:-9px;right:-9px;bottom:-9px;border-radius:50%;border:1.5px solid rgba(0,255,209,.55);pointer-events:none;animation:fd-spin-a 16s linear infinite}
+.fd-ring.b{left:-4px;top:-4px;right:-4px;bottom:-4px;border-color:rgba(0,255,209,.28);animation:fd-spin-b 24s linear infinite}
+@keyframes fd-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@keyframes fd-spin-a{from{transform:rotateX(72deg) rotateZ(0deg)}to{transform:rotateX(72deg) rotateZ(360deg)}}
+@keyframes fd-spin-b{from{transform:rotateY(60deg) rotateX(68deg) rotateZ(360deg)}to{transform:rotateY(60deg) rotateX(68deg) rotateZ(0deg)}}
+.fd-back{position:fixed;inset:0;background:rgba(2,3,5,.5);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s;z-index:2147482997}
+#fd-orb-root:not([data-mode=closed]) .fd-back{opacity:1;visibility:visible}
+.fd-menu{position:fixed;right:var(--fd-x);bottom:calc(var(--fd-y) + 70px);display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:2147482999;pointer-events:none;margin:0;padding:0}
+#fd-orb-root.left .fd-menu{right:auto;left:var(--fd-x);align-items:flex-start}
+.fd-item{display:flex;align-items:center;gap:10px;padding:10px 14px 10px 12px;border-radius:999px;background:rgba(5,7,10,.94);border:1px solid rgba(0,255,209,.24);color:var(--fd-ink);text-decoration:none;font:inherit;letter-spacing:inherit;text-transform:inherit;cursor:pointer;opacity:0;transform:translateY(10px) scale(.96);transition:opacity .2s,transform .2s;transition-delay:calc(var(--i)*28ms);box-shadow:0 8px 20px rgba(0,0,0,.45);-webkit-tap-highlight-color:transparent}
+.fd-item svg{width:18px;height:18px;fill:none;stroke:var(--fd-teal);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.fd-item.fd-talk{background:rgba(0,255,209,.12);border-color:rgba(0,255,209,.5);color:#eafffb}
+.fd-item.here{border-color:rgba(0,255,209,.65)}
+#fd-orb-root[data-mode=menu] .fd-menu{pointer-events:auto}
+#fd-orb-root[data-mode=menu] .fd-item{opacity:1;transform:none}
+.fd-panel{position:fixed;right:var(--fd-x);bottom:calc(var(--fd-y) + 70px);width:min(420px,calc(100vw - 2*var(--fd-x)));height:min(680px,calc(100dvh - var(--fd-y) - 86px));background:var(--fd-bg);border:1px solid rgba(0,255,209,.28);border-radius:18px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.6),0 0 40px rgba(0,255,209,.12);z-index:2147482998;opacity:0;visibility:hidden;transform:translateY(14px) scale(.98);transition:opacity .22s,transform .22s,visibility .22s}
+#fd-orb-root.left .fd-panel{right:auto;left:var(--fd-x)}
+#fd-orb-root[data-mode=panel] .fd-panel{opacity:1;visibility:visible;transform:none}
+.fd-panel iframe{width:100%;height:100%;border:0;display:block;background:var(--fd-bg)}
+@media (max-width:520px){.fd-panel,#fd-orb-root.left .fd-panel{left:8px;right:8px;width:auto;height:calc(100dvh - var(--fd-y) - 86px)}}
+@media (prefers-reduced-motion:reduce){.fd-orb,.fd-ring{animation:none}.fd-item,.fd-panel,.fd-back,.fd-orb .fd-g,.fd-orb .fd-x{transition:none}}
+</style>
+<div class="fd-back"></div>
+<div class="fd-panel"><iframe data-src="__URL__" title="__LABEL__" allow="clipboard-read; clipboard-write"></iframe></div>
+<nav class="fd-menu" aria-label="Fleetdeck">
+<button type="button" class="fd-item fd-talk" style="--i:0">__GLYPH__<span>__LABEL__</span></button>
+__ITEMS__
+</nav>
+<div class="fd-anchor"><i class="fd-ring a"></i><i class="fd-ring b"></i>
+<button type="button" class="fd-orb" aria-label="__LABEL__ and menu" aria-expanded="false"><span class="fd-g">__GLYPH__</span><span class="fd-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></span></button></div>
+<script>
+(function(){
+var root=document.getElementById('fd-orb-root'),orb=root.querySelector('.fd-orb'),frame=root.querySelector('.fd-panel iframe'),talk=root.querySelector('.fd-talk'),back=root.querySelector('.fd-back');
+var KEY='fd-orb',st={};try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+function place(){root.classList.toggle('left',st.side==='left');if(typeof st.y==='number'){var y=Math.max(16,Math.min(innerHeight-74,st.y));root.style.setProperty('--fd-y',y+'px')}}
+place();addEventListener('resize',place);
+function set(mode){root.dataset.mode=mode;orb.setAttribute('aria-expanded',mode!=='closed'?'true':'false');
+ if(mode==='panel'&&!frame.getAttribute('src'))frame.src=frame.dataset.src;}
+var drag={on:false,moved:false,x:0,y:0};
+orb.addEventListener('click',function(){if(drag.moved)return;set(root.dataset.mode==='closed'?'menu':'closed')});
+talk.addEventListener('click',function(){set('panel')});
+back.addEventListener('click',function(){set('closed')});
+addEventListener('keydown',function(e){if(e.key==='Escape'&&root.dataset.mode!=='closed')set('closed')});
+orb.addEventListener('pointerdown',function(e){drag.on=true;drag.moved=false;drag.x=e.clientX;drag.y=e.clientY;try{orb.setPointerCapture(e.pointerId)}catch(_){}});
+orb.addEventListener('pointermove',function(e){if(!drag.on)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<8)return;
+ drag.moved=true;if(root.dataset.mode!=='closed')set('closed');root.classList.add('dragging');root.style.setProperty('--fd-dx',dx+'px');root.style.setProperty('--fd-dy',dy+'px')});
+function end(){if(!drag.on)return;drag.on=false;if(!drag.moved){return}
+ var r=orb.getBoundingClientRect();root.classList.remove('dragging');root.style.removeProperty('--fd-dx');root.style.removeProperty('--fd-dy');
+ st.side=(r.left+r.width/2)<innerWidth/2?'left':'right';st.y=innerHeight-(r.top+r.height/2)-29;
+ try{localStorage.setItem(KEY,JSON.stringify(st))}catch(_){}place();setTimeout(function(){drag.moved=false},0)}
+orb.addEventListener('pointerup',end);orb.addEventListener('pointercancel',end);
+})();
+</script>
+</div>
+"""
+
+ORB_EXTRA_KEYS = (("/board", "BOARD", "board"), ("/notes", "NOTES", "scroll"))
+
+
+def orb_snippet(path):
+    """The orb for one page, or "" when there is nothing to float: no service
+    flagged, the flagged one down, the page is its own shell, or onboarding."""
+    if onboarding_config():
+        return ""
+    path = path.split("?", 1)[0]
+    services = cached_scan().get("services", [])
+    by_id = {s["id"]: s for s in services}
+    bub = next((s for s in services if s.get("bubble")), None)
+    if not bub or not bub.get("linkable") or path == "/app/%s" % bub["id"]:
+        return ""
+    glyphs = glyph_map()
+
+    def svg(key):
+        return ('<svg viewBox="0 0 24 24" aria-hidden="true">%s</svg>'
+                % glyphs.get(key, glyphs.get("server", FALLBACK_GLYPH)))
+
+    def item(href, label, key, n):
+        here = ' here' if href == path else ''
+        return ('<a class="fd-item%s" href="%s" style="--i:%d">%s<span>%s</span></a>'
+                % (here, esc_html(href), n, svg(key), esc_html(label)))
+
+    items = [item("/phone", "HOME", "grid", 1)]
+    for app_id in PHONE_APPS:
+        s = by_id.get(app_id)
+        if not s or not s.get("linkable") or app_id == bub["id"]:
+            continue
+        href = ("/work" if app_id == "work" else
+                "/app/%s" % app_id if app_id in SHELLED_APPS else s["url"])
+        items.append(item(href, PHONE_LABELS.get(app_id, s.get("name") or app_id),
+                          s.get("icon"), len(items) + 1))
+    for href, label, key in ORB_EXTRA_KEYS:
+        items.append(item(href, label, key, len(items) + 1))
+    return (ORB_HTML
+            .replace("__URL__", esc_html(bub["url"]))
+            .replace("__LABEL__", esc_html(bub.get("name") or bub["id"]))
+            .replace("__GLYPH__", svg(bub.get("icon")))
+            .replace("__ITEMS__", "\n".join(items)))
+
+
+def orb_inject(body, path):
+    """Put the orb into a full HTML page. A broken orb must never cost a page,
+    so anything that goes wrong here leaves the body exactly as it was."""
+    try:
+        i = body.rfind(b"</body>")
+        if i < 0:
+            return body
+        snip = orb_snippet(path)
+        return body[:i] + snip.encode("utf-8") + body[i:] if snip else body
+    except Exception as exc:
+        sys.stderr.write("fleetdeck: orb skipped (%s)\n" % exc)
+        return body
+
 
 APP_SHELL_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -4678,6 +4827,11 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype, extra=None):
         if isinstance(body, str):
             body = body.encode()
+        # The orb rides on every full page of this origin. Not on a page that
+        # locks itself down with a CSP: it could not load there anyway.
+        if (code == 200 and ctype.startswith("text/html")
+                and not (extra or {}).get("Content-Security-Policy")):
+            body = orb_inject(body, self.path)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))

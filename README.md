@@ -291,6 +291,22 @@ and inert where unsupported.
 
 ---
 
+## The orb
+
+Flag one service `"bubble": true` in `services.json` and it floats as an orb on
+every page of this origin, the framed shells included. A tap opens a short
+menu: the simple screen's keys, framed where framed, and the service itself as
+the first item, which opens as an overlay on top of whatever was open. Close
+with the orb, the backdrop or Escape; the overlay keeps its state while hidden,
+so a conversation survives a look at the board. Drag the orb to the other side
+if it covers something; the side and height are remembered per device.
+
+It is pure CSS and a few lines of script, with no request of its own. It is
+not on the service's own `/app` shell, not on onboarding, and not on the fleet
+map, whose Content-Security-Policy would refuse the frame.
+
+---
+
 ## The fleet map
 
 A read-only picture of the tmux fleet: sessions, panes, what each one declares

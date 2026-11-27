@@ -664,6 +664,25 @@ try:
     check("LIVE-50 unframed links still go straight through",
           ('href="%s"' % _scan["app"]["url"]) in _ph)
 
+    # ── the orb ──────────────────────────────────────────────────────────────
+    #
+    # One floating key on every page of this origin, resolved from the
+    # registry like everything else. Absent from the page it opens (it would
+    # open itself) and from the map, which ships a CSP that would refuse the
+    # frame anyway. The URL it frames is the registry's, never the page's.
+    _bub = next((s for s in _scan.values() if s.get("bubble")), None)
+    if _bub and _bub.get("linkable"):
+        for _u in ("/phone", "/board", "/notes"):
+            check(f"LIVE-61 the orb floats over {_u}",
+                  'id="fd-orb-root"' in get(_u).read().decode())
+        check("LIVE-62 the orb frames the registry's own URL",
+              ('data-src="%s"' % _bub["url"]) in get("/phone").read().decode())
+        check("LIVE-63 the orb stays off its own shell",
+              'id="fd-orb-root"' not in get("/app/%s" % _bub["id"]).read().decode())
+    else:
+        check("LIVE-61 no orb without a flagged, running service",
+              'id="fd-orb-root"' not in get("/phone").read().decode())
+
     # The fleet map has no registry entry, so it is framed from a static map
     # instead of a scan lookup. Asserted separately because it is the one
     # framed surface whose URL is a constant rather than a resolution.
