@@ -626,10 +626,14 @@ try:
               ('src="%s"' % _scan[_id]["url"]) in _sh and "<iframe" in _sh
               and _label in _sh,
               f"expected {_scan[_id]['url']!r}")
-        # The bar is the only way back: there is no address bar in the
-        # installed app and the framed service has no idea it is framed.
+        # There must be a way back: there is no address bar in the installed
+        # app and the framed service has no idea it is framed. That used to be
+        # a bar above the frame, which sat on top of every framed app's own
+        # header and announced the shell by name. The orb carries it now — it
+        # is injected into this page and its menu holds the whole simple
+        # screen — so the property is unchanged and only the element moved.
         check(f"LIVE-46 the {_id} shell carries the way back",
-              'id="fd-back"' in _sh and 'href="/phone"' in _sh)
+              'id="fd-orb-root"' in _sh and 'href="/phone"' in _sh)
 
     # Nothing in the request names a URL. These are the three shapes someone
     # would try, and a pass here is what makes the iframe safe to keep.

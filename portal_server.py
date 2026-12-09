@@ -2683,23 +2683,35 @@ CONTRACTS_URL = os.environ.get("FLEETDECK_CONTRACTS_URL", "https://contracts.wid
 ORB_HTML = """
 <div id="fd-orb-root" data-mode="closed">
 <style>
-#fd-orb-root{--fd-teal:#00ffd1;--fd-ink:#cfe9e4;--fd-bg:#05070a;--fd-sab:env(safe-area-inset-bottom,0px);--fd-y:calc(16px + var(--fd-sab));--fd-x:16px;font:500 11px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.14em;text-transform:uppercase}
+#fd-orb-root{--fd-teal:#00ffd1;--fd-violet:#7b5cf0;--fd-ink:#cfe9e4;--fd-bg:#05070a;--fd-sab:env(safe-area-inset-bottom,0px);--fd-y:calc(16px + var(--fd-sab));--fd-x:16px;
+ /* The bead is what you see; the hit box is what you press. Keeping them
+    apart is what lets the orb shrink without becoming hard to hit — 46px
+    stays a comfortable target on glass while the bead reads as a small
+    ornament rather than a button parked over the page. */
+ --fd-size:34px;--fd-hit:46px;
+ font:500 11px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.14em;text-transform:uppercase}
 #fd-orb-root *{box-sizing:border-box}
-.fd-anchor{position:fixed;right:var(--fd-x);bottom:var(--fd-y);width:58px;height:58px;z-index:2147483000;perspective:260px;touch-action:none}
+.fd-anchor{position:fixed;right:var(--fd-x);bottom:var(--fd-y);width:var(--fd-hit);height:var(--fd-hit);z-index:2147483000;perspective:260px;touch-action:none}
 #fd-orb-root.left .fd-anchor{right:auto;left:var(--fd-x)}
 #fd-orb-root.dragging .fd-anchor{transform:translate(var(--fd-dx,0),var(--fd-dy,0))}
-.fd-orb{position:absolute;inset:0;border-radius:50%;border:0;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent;
- background:radial-gradient(circle at 32% 28%,#c6fff7 0,#5dfce4 16%,#00ffd1 40%,#05b3a4 68%,#032e2b 100%);
- box-shadow:0 10px 26px rgba(0,0,0,.6),0 0 30px rgba(0,255,209,.32),inset -7px -9px 16px rgba(0,0,0,.38),inset 4px 6px 10px rgba(255,255,255,.22);
+/* The bead sits centred inside the hit box. Teal core into a violet rim:
+   the fleet's colour still reads first, the violet gives it depth and the
+   glow a second note so it does not disappear against a teal board. */
+.fd-orb{position:absolute;inset:calc((var(--fd-hit) - var(--fd-size)) / 2);border-radius:50%;border:0;padding:0;cursor:grab;-webkit-tap-highlight-color:transparent;
+ background:radial-gradient(circle at 32% 28%,#dcfffa 0,#5dfce4 14%,#00ffd1 34%,#7b5cf0 72%,#2a1458 100%);
+ box-shadow:0 6px 16px rgba(0,0,0,.6),0 0 14px rgba(0,255,209,.26),0 0 26px rgba(123,92,240,.44),inset -4px -5px 10px rgba(0,0,0,.4),inset 3px 4px 7px rgba(255,255,255,.24);
  animation:fd-float 6s ease-in-out infinite}
+#fd-orb-root.dragging .fd-orb{cursor:grabbing}
+/* Restores the full 46px target the shrunken bead gave up. */
+.fd-orb::before{content:"";position:absolute;inset:calc(((var(--fd-hit) - var(--fd-size)) / 2) * -1);border-radius:50%}
 .fd-orb::after{content:"";position:absolute;left:19%;top:11%;width:36%;height:24%;border-radius:50%;background:radial-gradient(ellipse at center,rgba(255,255,255,.8),rgba(255,255,255,0) 72%);pointer-events:none}
 .fd-orb .fd-x{position:absolute;inset:0;display:grid;place-items:center;transition:opacity .2s,transform .25s}
-.fd-orb svg{width:28px;height:28px;fill:none;stroke:#04221f;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.fd-orb svg{width:17px;height:17px;fill:none;stroke:#04221f;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .fd-orb .fd-x{opacity:0;transform:rotate(-90deg) scale(.6)}
-.fd-orb .fd-x svg{width:20px;height:20px}
+.fd-orb .fd-x svg{width:13px;height:13px}
 #fd-orb-root:not([data-mode=closed]) .fd-orb .fd-x{opacity:1;transform:none}
-.fd-ring{position:absolute;left:-9px;top:-9px;right:-9px;bottom:-9px;border-radius:50%;border:1.5px solid rgba(0,255,209,.55);pointer-events:none;animation:fd-spin-a 16s linear infinite}
-.fd-ring.b{left:-4px;top:-4px;right:-4px;bottom:-4px;border-color:rgba(0,255,209,.28);animation:fd-spin-b 24s linear infinite}
+.fd-ring{position:absolute;inset:0;border-radius:50%;border:1.2px solid rgba(0,255,209,.5);pointer-events:none;animation:fd-spin-a 16s linear infinite}
+.fd-ring.b{inset:3px;border-color:rgba(123,92,240,.5);animation:fd-spin-b 24s linear infinite}
 @keyframes fd-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 @keyframes fd-spin-a{from{transform:rotateX(72deg) rotateZ(0deg)}to{transform:rotateX(72deg) rotateZ(360deg)}}
 @keyframes fd-spin-b{from{transform:rotateY(60deg) rotateX(68deg) rotateZ(360deg)}to{transform:rotateY(60deg) rotateX(68deg) rotateZ(0deg)}}
@@ -2732,7 +2744,17 @@ __ITEMS__
 (function(){
 var root=document.getElementById('fd-orb-root'),orb=root.querySelector('.fd-orb'),frame=root.querySelector('.fd-panel iframe'),talk=root.querySelector('.fd-talk'),back=root.querySelector('.fd-back');
 var KEY='fd-orb',st={};try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
-function place(){root.classList.toggle('left',st.side==='left');if(typeof st.y==='number'){var y=Math.max(16,Math.min(innerHeight-74,st.y));root.style.setProperty('--fd-y',y+'px')}}
+/* Free placement. This used to keep only a side and a height, so a drop
+   anywhere in the middle snapped back to the nearest edge — which is why it
+   felt like the orb could not be put down. Now BOTH offsets are kept, as a
+   distance from whichever edge it was dropped nearest, and the side is only
+   still recorded so the menu opens away from the wall rather than into it.
+   Both are clamped to the viewport on every resize, so rotating a phone or
+   shrinking a window can never park it off-screen. */
+function hit(){return parseFloat(getComputedStyle(root).getPropertyValue('--fd-hit'))||46}
+function place(){root.classList.toggle('left',st.side==='left');var h=hit();
+ if(typeof st.y==='number'){var y=Math.max(8,Math.min(innerHeight-h-8,st.y));root.style.setProperty('--fd-y',y+'px')}
+ if(typeof st.x==='number'){var x=Math.max(8,Math.min(innerWidth-h-8,st.x));root.style.setProperty('--fd-x',x+'px')}}
 place();addEventListener('resize',place);
 function set(mode){root.dataset.mode=mode;orb.setAttribute('aria-expanded',mode!=='closed'?'true':'false');
  if(mode==='panel'){if(!frame.getAttribute('src'))frame.src=frame.dataset.src;try{frame.focus()}catch(_){}}
@@ -2746,8 +2768,14 @@ orb.addEventListener('pointerdown',function(e){drag.on=true;drag.moved=false;dra
 orb.addEventListener('pointermove',function(e){if(!drag.on)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<8)return;
  drag.moved=true;if(root.dataset.mode!=='closed')set('closed');root.classList.add('dragging');root.style.setProperty('--fd-dx',dx+'px');root.style.setProperty('--fd-dy',dy+'px')});
 function end(){if(!drag.on)return;drag.on=false;if(!drag.moved){return}
- var r=orb.getBoundingClientRect();root.classList.remove('dragging');root.style.removeProperty('--fd-dx');root.style.removeProperty('--fd-dy');
- st.side=(r.left+r.width/2)<innerWidth/2?'left':'right';st.y=innerHeight-(r.top+r.height/2)-29;
+ /* Measure the anchor, not the bead: the bead is inset inside it, so using
+    the bead's box would drift the orb inward by that inset on every drop. */
+ var a=root.querySelector('.fd-anchor'),r=a.getBoundingClientRect();
+ root.classList.remove('dragging');root.style.removeProperty('--fd-dx');root.style.removeProperty('--fd-dy');
+ var cx=r.left+r.width/2,cy=r.top+r.height/2;
+ st.side=cx<innerWidth/2?'left':'right';
+ st.x=st.side==='left'?(cx-r.width/2):(innerWidth-(cx+r.width/2));
+ st.y=innerHeight-(cy+r.height/2);
  try{localStorage.setItem(KEY,JSON.stringify(st))}catch(_){}place();setTimeout(function(){drag.moved=false},0)}
 orb.addEventListener('pointerup',end);orb.addEventListener('pointercancel',end);
 })();
@@ -2822,13 +2850,19 @@ APP_SHELL_PAGE = """<!doctype html>
 <link rel="apple-touch-icon" href="/icon-192.png">
 <style>__VT__
  html,body{margin:0;height:100%;background:#05070a;overflow:hidden}
- /* Column, not a scrolling document: the bar takes its own height and the
-    frame takes the rest exactly. Any page scroll here would be the shell
-    scrolling behind a frame that scrolls too \u2014 two scrollbars for one list. */
+ /* Column, not a scrolling document: the frame takes the whole height. Any
+    page scroll here would be the shell scrolling behind a frame that scrolls
+    too \u2014 two scrollbars for one list.
+
+    There is deliberately no bar above the frame. It used to carry
+    `\u2039 Fleetdeck` and the machine name, which sat directly on top of the
+    framed app's OWN header \u2014 two bars saying the same thing, and the word
+    "Fleetdeck" announcing the shell you are already inside. The orb carries
+    the whole simple screen (HOME, FLEET, BOARD, WORK, NOTES and the rest), so
+    the way out is one tap from anywhere and does not need its own strip. */
  body{display:flex;flex-direction:column;height:100dvh}
  iframe{flex:1 1 auto;width:100%;border:0;display:block;background:#05070a}
 </style></head><body>
-__BAR__
 <iframe src="__URL__" title="__LABEL__" allow="__ALLOW__"></iframe>
 </body></html>"""
 
@@ -5402,13 +5436,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, "not framed here\n", "text/plain")
             page = (APP_SHELL_PAGE
                     .replace("__VT__", VIEW_TRANSITION_CSS)
-                    # The host, not the app's own name. Every framed service
-                    # draws its own header immediately below this bar, so
-                    # naming it here reads as a stutter — "MESSAGES · LIVE"
-                    # sitting on top of "MESSAGES". The machine is the thing
-                    # the bar can say that the framed app cannot, and it
-                    # matches how the board header reads.
-                    .replace("__BAR__", fleet_bar("%s · live" % MACHINE))
+                    # No bar. Every framed service draws its own header, so a
+                    # second strip above it only ever restated what was already
+                    # on screen and announced the shell by name. The orb is the
+                    # way out now, on this page and every other.
                     .replace("__URL__", esc_html(url))
                     .replace("__ALLOW__", esc_html(
                         SHELL_ALLOW.get(app_id, SHELL_ALLOW_DEFAULT)))
