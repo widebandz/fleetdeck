@@ -633,7 +633,7 @@ try:
         # is injected into this page and its menu holds the whole simple
         # screen — so the property is unchanged and only the element moved.
         check(f"LIVE-46 the {_id} shell carries the way back",
-              'id="fd-orb-root"' in _sh and 'href="/phone"' in _sh)
+              'id="fd-orb-root"' in _sh and 'href="/board"' in _sh)
 
     # Nothing in the request names a URL. These are the three shapes someone
     # would try, and a pass here is what makes the iframe safe to keep.

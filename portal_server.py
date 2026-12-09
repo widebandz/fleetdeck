@@ -2783,7 +2783,9 @@ orb.addEventListener('pointerup',end);orb.addEventListener('pointercancel',end);
 </div>
 """
 
-ORB_EXTRA_KEYS = (("/board", "BOARD", "board"), ("/notes", "NOTES", "scroll"))
+# `/board` is not here: HOME is the board now, and a second key to the same
+# place is a menu you have to read twice to see it only goes one way.
+ORB_EXTRA_KEYS = (("/notes", "NOTES", "scroll"),)
 
 
 def orb_snippet(path):
@@ -2808,7 +2810,11 @@ def orb_snippet(path):
         return ('<a class="fd-item%s" href="%s" style="--i:%d">%s<span>%s</span></a>'
                 % (here, esc_html(href), n, svg(key), esc_html(label)))
 
-    items = [item("/phone", "HOME", "grid", 1)]
+    # HOME is the board — the services home, every tile on the machine. It
+    # used to be `/phone`, the six-key simple screen, which is a shortcut
+    # surface rather than a home: tapping HOME from inside an app landed on
+    # six keys instead of the thing you were looking for.
+    items = [item("/board", "HOME", "grid", 1)]
     for app_id in PHONE_APPS:
         s = by_id.get(app_id)
         if not s or not s.get("linkable") or app_id == bub["id"]:
