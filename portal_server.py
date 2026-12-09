@@ -85,6 +85,7 @@ CFG_FILE = os.path.join(HERE, "config.json")
 REGISTRY = os.path.join(HERE, "services.json")
 GLYPHS = os.path.join(HERE, "glyphs.json")
 ICONS = os.path.join(HERE, "icons")     # per-service PNGs from make-icons.py
+FONTS = os.path.join(HERE, "assets", "fonts")   # Orbitron, for the ship plates
 AGENT_DIR = os.path.expanduser("~/Library/LaunchAgents")
 TSBIN = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
@@ -1215,10 +1216,77 @@ PAGE = """<!doctype html>
     color:var(--dim);font-size:10.5px;letter-spacing:.06em;line-height:1.7}
 /* Open / Closed / All, and a search. Closed work was reachable only as the
    eight most recent cards in one lane, with no outcome on them. */
+
+/* ── ship switcher ──────────────────────────────────────────────────────────
+   Two control panels, one fleet. This ship is a filled plate in its own
+   colour; the other is an outlined plate in ITS colour, so the pair tells you
+   both where you are and where the other bridge is without reading a word.
+   Cut corners rather than rounded pills, Orbitron for the label.
+
+   Every class here is `wb-` prefixed on purpose: bare one-letter names collide
+   with this page's own CSS, which is the trap Gamma hit. */
+@font-face{
+  font-family:'WBOrbitron';
+  src:url('/fonts/Orbitron.ttf') format('truetype');
+  font-weight:400 900;font-display:swap;
+}
+.wb-ships{display:flex;align-items:center;gap:7px;flex:none}
+.wb-ship{
+  font-family:'WBOrbitron',ui-monospace,monospace;font-size:10px;font-weight:700;
+  letter-spacing:.26em;text-transform:uppercase;text-decoration:none;
+  line-height:1;white-space:nowrap;display:block;
+  /* chamfer top-left and bottom-right, the plate shape the fleet uses */
+  clip-path:polygon(9px 0,100% 0,100% calc(100% - 9px),calc(100% - 9px) 100%,0 100%,0 9px);
+}
+.wb-ship.wb-here{background:var(--on);color:#04070a;padding:7px 13px 7px 12px}
+/* A 1px border would be sliced off by the clip-path, so the outline is a gold
+   plate with a slightly smaller dark plate sitting 1px inside it. */
+.wb-ship.wb-there{background:#6b5a2a;padding:0}
+.wb-ship.wb-there > span{
+  display:block;margin:1px;padding:6px 12px 6px 11px;background:#0a0804;color:#f2d577;
+  clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+}
+.wb-ship.wb-there:hover,.wb-ship.wb-there:focus-visible{
+  background:#f2d577;outline:none;box-shadow:0 0 20px -6px rgba(242,213,119,.6);
+}
+.wb-swap{color:var(--dim);font-size:11px;flex:none;user-select:none}
+
+/* The warp. A sweep in the two ships' colours, the screen dimming behind it,
+   and the destination named — then the browser leaves. 700ms, no bounce. */
+#wb-warp{position:fixed;inset:0;z-index:9999;display:none;
+  align-items:center;justify-content:center;pointer-events:none}
+#wb-warp.wb-on{display:flex}
+#wb-warp .wb-sheet{position:absolute;inset:0;background:#020305;opacity:0;
+  animation:wb-dim .7s ease-in-out forwards}
+#wb-warp .wb-sweep{position:absolute;top:0;bottom:0;width:38vw;
+  background:linear-gradient(90deg,transparent,#3ff0f0,#f2d577,transparent);
+  filter:blur(16px);opacity:.8;transform:translateX(-45vw);
+  animation:wb-sweep .7s cubic-bezier(.4,0,.2,1) forwards}
+#wb-warp .wb-label{position:relative;font-family:'WBOrbitron',ui-monospace,monospace;
+  font-size:12px;font-weight:700;letter-spacing:.32em;text-transform:uppercase;
+  color:#e8f6ff;opacity:0;animation:wb-label .7s ease-out forwards}
+@keyframes wb-sweep{to{transform:translateX(110vw)}}
+@keyframes wb-dim{to{opacity:.88}}
+@keyframes wb-label{25%{opacity:1}100%{opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  #wb-warp .wb-sheet,#wb-warp .wb-sweep,#wb-warp .wb-label{animation:none}
+  #wb-warp .wb-sheet{opacity:.88}#wb-warp .wb-label{opacity:1}
+}
 </style></head><body>
 <header>
-  <span class="brand" id="brand">__BRAND__</span>
-  <span style="color:var(--dim)">// __MACHINE__</span><span class="cursor"></span>
+  <!-- The bridge. This ship as a filled plate, the other as an outlined one in
+       its own colour, so the pair says where you are and where the other
+       control panel is without reading a word. It stands in for the wordmark:
+       the plate already names the machine, and two ships read as one fleet
+       rather than two products. Retiring the wordmark also retires the
+       blinking cursor that sat beside it — nothing on the bridge blinks. -->
+  <span class="wb-ships">
+    <span class="wb-ship wb-here">◢ __MACHINE__</span>
+    <span class="wb-swap" aria-hidden="true">⇄</span>
+    <a class="wb-ship wb-there" id="wb-go" href="__LINK_URL__" data-ship="__LINK_LABEL__"
+       title="Switch to __LINK_LABEL__ — the other control panel (Alt+0)"
+       aria-label="Switch to __LINK_LABEL__, the other control panel"><span>__LINK_LABEL__</span></a>
+  </span>
   <!-- New tab, deliberately. This is a live map you watch while doing
        something else, and same-tab would throw away the board you were
        reading it against — on the desk that is the whole cost of the trip.
@@ -1264,6 +1332,10 @@ PAGE = """<!doctype html>
     </svg>
   </a>
 </header>
+<div id="wb-warp" aria-hidden="true">
+  <div class="wb-sheet"></div><div class="wb-sweep"></div>
+  <div class="wb-label"></div>
+</div>
 <div id="hint"></div>
 <main id="app"></main>
 <div id="sheet"><div class="card">
@@ -1289,6 +1361,33 @@ PAGE = """<!doctype html>
   registry: <span id="regpath">services.json</span> · scan <span id="ago">—</span>
 </footer>
 <script>
+/* The warp. Clicking the other ship, or Alt+0, runs a 700ms sweep and then
+   leaves in the SAME window — the two control panels are one place you move
+   around in, not two tabs you keep. A second trigger while one is already
+   running is ignored, so a double tap cannot stack two navigations.
+   prefers-reduced-motion goes straight there with no sweep at all. */
+(function(){
+  const go=document.getElementById('wb-go'), warp=document.getElementById('wb-warp');
+  if(!go||!warp) return;
+  let warping=false;
+  function jump(){
+    if(warping) return; warping=true;
+    const url=go.getAttribute('href'), ship=go.dataset.ship||'the other panel';
+    warp.querySelector('.wb-label').textContent='Warping to '+ship;
+    warp.classList.add('wb-on');
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches){ location.href=url; return; }
+    setTimeout(function(){ location.href=url; }, 700);
+  }
+  go.addEventListener('click', function(e){ e.preventDefault(); jump(); });
+  addEventListener('keydown', function(e){
+    // Alt+0 only, and never while a field has focus.
+    if(!e.altKey || e.key!=='0' || e.metaKey || e.ctrlKey) return;
+    const t=document.activeElement, tag=t&&t.tagName;
+    if(tag==='INPUT'||tag==='TEXTAREA'||(t&&t.isContentEditable)) return;
+    e.preventDefault(); jump();
+  });
+})();
+
 const I=__GLYPHS__;
 
 const svg=k=>`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -5423,6 +5522,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, fh.read(), "image/png")
             return self._send(404, "no icon\n", "text/plain")
 
+        # Orbitron, self-hosted rather than pulled from Google, because the
+        # board has to render the same on a tailnet with no route off it. Same
+        # basename() traversal guard as the icons route above. No cache header
+        # of its own: _send already sends `no-store`, and adding a second
+        # Cache-Control would emit two contradictory headers rather than win.
+        if path.startswith("/fonts/") and path.endswith(".ttf"):
+            face = os.path.join(FONTS, os.path.basename(path))
+            if os.path.exists(face):
+                with open(face, "rb") as fh:
+                    return self._send(200, fh.read(), "font/ttf")
+            return self._send(404, "no font\n", "text/plain")
+
         if path in ("/api/status", "/api"):
             return self._send(200, json.dumps(cached_scan()), "application/json")
 
@@ -5448,6 +5559,11 @@ class Handler(BaseHTTPRequestHandler):
                          "Simple screen is this device's home — tap for the board"
                          if simple_is_home else "Switch to the simple screen")
                 .replace("__NETMAP__", esc_html(NETMAP_URL))
+                # The other bridge. The same two constants the phone key
+                # already uses, so the surfaces cannot disagree about where
+                # GAMMA is.
+                .replace("__LINK_URL__", esc_html(LINK_URL))
+                .replace("__LINK_LABEL__", esc_html(LINK_LABEL))
                 .replace("__CASHFLOW_LABEL__", esc_html(CASHFLOW_LABEL))
                 .replace("__GLYPHS__", glyphs)
                 # The framed set, handed down rather than duplicated in the
