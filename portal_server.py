@@ -5596,10 +5596,14 @@ class Handler(BaseHTTPRequestHandler):
                          "Simple screen is this device's home — tap for the board"
                          if simple_is_home else "Switch to the simple screen")
                 .replace("__NETMAP__", esc_html(NETMAP_URL))
-                # The other bridge. The same two constants the phone key
-                # already uses, so the surfaces cannot disagree about where
-                # GAMMA is.
-                .replace("__LINK_URL__", esc_html(LINK_URL))
+                # `/app/link`, not GAMMA's URL directly. Leaving this origin is
+                # what makes an installed app throw up a Custom Tab — the popup
+                # over the top of everything. The framed route keeps the switch
+                # inside the app's own shell, which is the whole reason that
+                # route exists (GAMMA's server names this origin in
+                # frame-ancestors). The label still comes from the shared
+                # constant so the surfaces cannot disagree about which fleet.
+                .replace("__LINK_URL__", "/app/link")
                 .replace("__LINK_LABEL__", esc_html(LINK_LABEL))
                 .replace("__CASHFLOW_LABEL__", esc_html(CASHFLOW_LABEL))
                 .replace("__GLYPHS__", glyphs)
